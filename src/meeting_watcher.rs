@@ -426,22 +426,22 @@ pub fn run(shutdown: &'static AtomicBool, launch: Launch) -> Result<()> {
         });
         let quit_app_window = app_window.clone();
         cx.on_action(move |_: &crate::app_window::QuitApplication, cx| {
-            if stays_in_background_on_quit(
+            // ⌘Q and Hello → Quit Hello only close the window, so the shortcut
+            // keeps working. ⌘Q reaches this handler while the window is busy
+            // dispatching it, so the window can only be closed once the action
+            // is done. The real quit is in the menu bar icon and on General.
+            let app_window = quit_app_window.clone();
+            cx.defer(move |cx| close_window(app_window.borrow_mut().take(), cx));
+            if explains_background_on_quit(
                 crate::app_settings::icons_hidden(),
                 crate::status_item::installed(),
             ) {
-                // ⌘Q reaches this handler while the window is busy dispatching
-                // it, so the window can only be closed once the action is done.
-                let app_window = quit_app_window.clone();
-                cx.defer(move |cx| close_window(app_window.borrow_mut().take(), cx));
                 crate::notice::show(
                     crate::desktop_ui::Glyph::Power,
                     "Hello is still running",
                     "Your shortcut keeps working. To quit Hello, open it again and choose \
                      Quit Hello on the General page.",
                 );
-            } else {
-                cx.quit();
             }
         });
         cx.on_action(|_: &crate::app_window::CheckForUpdates, _| {
@@ -1450,10 +1450,10 @@ impl Render for NoticeWindow {
     }
 }
 
-/// With both icons hidden, quitting would leave no sign that Hello stopped, so
-/// ⌘Q and the Quit menu item close the window instead. A failed menu bar install
-/// keeps the Dock icon on, and then Quit works as usual.
-fn stays_in_background_on_quit(icons_hidden: bool, status_item_installed: bool) -> bool {
+/// ⌘Q always leaves Hello running. With both icons hidden nothing on screen
+/// shows that, so a notice says so. A failed menu bar install keeps the Dock
+/// icon on, which is sign enough.
+fn explains_background_on_quit(icons_hidden: bool, status_item_installed: bool) -> bool {
     icons_hidden && status_item_installed
 }
 
@@ -1629,11 +1629,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn quit_keeps_hello_running_only_when_both_icons_are_hidden() {
-        assert!(stays_in_background_on_quit(true, true));
-        assert!(!stays_in_background_on_quit(false, true));
-        assert!(!stays_in_background_on_quit(true, false));
-        assert!(!stays_in_background_on_quit(false, false));
+    fn quit_explains_background_only_when_both_icons_are_hidden() {
+        assert!(explains_background_on_quit(true, true));
+        assert!(!explains_background_on_quit(false, true));
+        assert!(!explains_background_on_quit(true, false));
+        assert!(!explains_background_on_quit(false, false));
     }
 
     #[test]

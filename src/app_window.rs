@@ -4511,7 +4511,6 @@ impl AppWindow {
         };
         let menu_bar_position = self.menu_bar_icon_toggle.render_position(window);
         let dock_position = self.dock_icon_toggle.render_position(window);
-        let both_hidden = !self.settings.show_menu_bar_icon && !self.settings.show_dock_icon;
         let preview = self.preview;
         settings_pane_titled(
             "General",
@@ -4575,7 +4574,6 @@ impl AppWindow {
                                                                 "Show Hello in the Dock when the window is closed",
                                 toggle(dock_position),
                             )
-                            .when(!both_hidden, |row| row.border_b_0())
                             .id("dock-icon-setting")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if !this.update_settings(cx, |settings| {
@@ -4587,8 +4585,7 @@ impl AppWindow {
                                     .set_enabled(this.settings.show_dock_icon);
                             })),
                         )
-                        .when(both_hidden, |panel| {
-                            panel.child(
+                        .child(
                                 div()
                                     .px_4()
                                     .py_3()
@@ -4598,9 +4595,10 @@ impl AppWindow {
                                     .text_size(px(12.0))
                                     .text_color(rgb(TEXT_SOFT))
                                     .bg(rgb(0x1f2a3d))
-                                    .child(div().flex_1().min_w_0().child(
-                                        "Hello runs quietly in the background, and ⌘Q only closes this window. To open it again, launch Hello from Applications or Spotlight.",
-                                    ))
+                                    .child(div().flex_1().min_w_0().child(background_quit_text(
+                                        self.settings.show_menu_bar_icon,
+                                        self.settings.show_dock_icon,
+                                    )))
                                     .child(
                                         compact_button("Quit Hello")
                                             .id("quit-hello-background")
@@ -4613,8 +4611,7 @@ impl AppWindow {
                                                 }
                                             }),
                                     ),
-                            )
-                        }),
+                        ),
                 )
                 .child(settings_section_label("ABOUT"))
                 .child(
@@ -9388,6 +9385,18 @@ fn preview_history() -> Option<History> {
         );
     }
     Some(History::new(store))
+}
+
+/// The note above Quit Hello on General: ⌘Q only closes the window, so it says
+/// where to open Hello again.
+fn background_quit_text(show_menu_bar_icon: bool, show_dock_icon: bool) -> &'static str {
+    if show_menu_bar_icon {
+        "Hello keeps running in the background, and ⌘Q only closes this window, so your shortcut keeps working. Open it again from the menu bar icon."
+    } else if show_dock_icon {
+        "Hello keeps running in the background, and ⌘Q only closes this window, so your shortcut keeps working. Open it again from the Dock."
+    } else {
+        "Hello runs quietly in the background, and ⌘Q only closes this window. To open it again, launch Hello from Applications or Spotlight."
+    }
 }
 
 fn hotkey_idle_width(keycap_count: usize) -> f32 {

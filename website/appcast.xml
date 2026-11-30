@@ -5,17 +5,23 @@
     <link>https://hello.minutecampus.com/appcast.xml</link>
     <language>en</language>
     <item>
-      <title>Hello 1.0.9</title>
-      <pubDate>Wed, 21 Oct 2026 12:20:36 +0000</pubDate>
-      <sparkle:version>10</sparkle:version>
-      <sparkle:shortVersionString>1.0.9</sparkle:shortVersionString>
+      <title>Hello 1.0.10</title>
+      <pubDate>Mon, 30 Nov 2026 08:15:10 +0000</pubDate>
+      <sparkle:version>11</sparkle:version>
+      <sparkle:shortVersionString>1.0.10</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
-      <description><![CDATA[<h2>Hello 1.0.9</h2><ul><li>With the Dock and menu bar icons both off, ⌘Q now only closes the window. Hello keeps running in the background and your shortcut keeps working.</li>
-<li>To quit Hello completely in that case, open it again and click Quit Hello on the General page.</li>
-<li>Hello now shows up in the macOS Apps library.</li></ul>]]></description>
-      <enclosure url="https://github.com/dhruba-datta/hello/releases/download/v1.0.9/Hello.dmg"
-        length="31121065" type="application/octet-stream"
-        sparkle:edSignature="EHpuXjrZDNmsYxdWw5WuA6ewB2ZihQYE9FyrhbIn9gfoCoEvrptPz+y197IJHXt3KfkkHDAMUFC3Qt5Nw4G3CA==" />
+      <description><![CDATA[<h2>Hello 1.0.10</h2><ul><li>Installs on other Macs again: the download is no longer refused when opened.</li>
+<li>Fewer notices: the shortcut and paste warnings only show when something really went wrong.</li>
+<li>A quick tap right after dictating no longer locks Hello into recording.</li>
+<li>Hello tells you when a dictation had no sound (muted or unplugged microphone).</li>
+<li>A fresh look that follows your Mac's accent colour, with clearer sidebar groups.</li>
+<li>Search settings from the top of the sidebar.</li>
+<li>Optional AI polish on your Mac: removes filler words and false starts and fixes punctuation, in the style you pick.</li>
+<li>History shows what you said next to the polished text.</li>
+<li>Share with AI apps: apps that support MCP can read your dictations and meeting notes, read-only.</li></ul>]]></description>
+      <enclosure url="https://github.com/dhruba-datta/hello/releases/download/v1.0.10/Hello.dmg"
+        length="40226709" type="application/octet-stream"
+        sparkle:edSignature="7j5F5biXWeKHtp9r0RwgzP7n5DheF06MOci7MrP2OSRGJ6rIUddBZcWNSbvxSt6w/Q1ApUYR5uJ0gU8k26p/Cw==" />
     </item>
   </channel>
 </rss>

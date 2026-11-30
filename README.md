@@ -98,6 +98,18 @@ Cleans up speech as you dictate. Each rule can be turned on or off:
 - **Spacing:** a new dictation gets a space (and a capital after a full stop) when it follows
   text that is already there.
 
+### AI polish (optional, off by default)
+A small AI model (Qwen3 4B, a 2.5 GB download) tidies each dictation before it pastes: it removes
+filler words and false starts, keeps only your correction when you change your mind, and fixes
+punctuation. It runs on your Mac. Choose a style (Automatic follows the app, or Natural, Casual,
+Formal, AI prompt) and how long a dictation may be. If the model is slow or gets it wrong, Hello
+pastes what you said. History shows both versions and can copy what you said.
+
+### Share with AI apps
+AI apps that support MCP can search your dictations and read your meeting notes. General →
+AI Apps → **Copy setup** copies the entry to add to the app's MCP settings. It is read-only and
+runs `Hello mcp` on your Mac; Hello opens no network connection for it.
+
 ### Bangla + English
 - Speak Bangla, English, or both. Hello listens to each 1.5–3 second piece of a recording,
   detects its language, and sends it to the right model: an English model for English and a
@@ -143,7 +155,7 @@ in TypeScript; they run with [Bun](https://bun.sh).
 
 - Audio is recorded and transcribed **on your Mac**. Nothing is uploaded.
 - Hello has **no accounts, telemetry, analytics or AI service integrations**. The only network
-  use is downloading the speech models you choose and checking
+  use is downloading the speech and AI models you choose and checking
   `hello.minutecampus.com/appcast.xml` once a day for updates.
 - Settings, history, models and meeting notes live in
   `~/Library/Application Support/voice-control`.

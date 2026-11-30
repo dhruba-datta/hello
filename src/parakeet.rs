@@ -577,15 +577,22 @@ fn process_job_text(
     if polishing || profiles.processes(&job.context) {
         processing();
     }
-    let text = if polishing {
-        crate::polish::polish(&text, &job.context).unwrap_or(text)
-    } else {
-        text
+    let polished = polishing
+        .then(|| crate::polish::polish(&text, &job.context))
+        .flatten();
+    let (text, polish_observation) = match polished {
+        Some(polished) => (polished.text.unwrap_or(text), Some(polished.observation)),
+        None => (text, None),
     };
     // The personal dictionary fixes names for every model; snippets only expand
     // in text that goes to the caret.
     let text = crate::dictionary::apply(&text, to_caret);
-    profiles.process(&text, &job.context)
+    let mut processed = profiles.process(&text, &job.context);
+    // History shows that AI polish ran, how long it took and why it fell back.
+    if processed.observation.is_none() {
+        processed.observation = polish_observation;
+    }
+    processed
 }
 
 fn run_inference_worker(

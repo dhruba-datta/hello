@@ -1108,6 +1108,9 @@ pub struct AppWindow {
     bangla_digits_spring: ToggleSpring,
     polish_toggle: ToggleSpring,
     polish_length_spring: ToggleSpring,
+    polish_style_spring: ToggleSpring,
+    history_copied_original: Option<u64>,
+    mcp_setup_copied: bool,
     polish_download: Option<PolishDownload>,
     polish_download_error: Option<String>,
     transcription_hints: ProcessingInput,
@@ -1587,6 +1590,14 @@ impl AppWindow {
             polish_length_spring: ToggleSpring::at(
                 polish_length_index(settings.polish.length) as f32
             ),
+            polish_style_spring: ToggleSpring::at(
+                crate::polish::PolishStyle::ALL
+                    .iter()
+                    .position(|style| *style == settings.polish.style)
+                    .unwrap_or(0) as f32,
+            ),
+            history_copied_original: None,
+            mcp_setup_copied: false,
             polish_download: None,
             polish_download_error: None,
             transcription_hints,
@@ -2527,6 +2538,44 @@ impl AppWindow {
         {
             Ok(()) => {
                 self.history_copied = Some(id);
+                self.history_copied_original = None;
+                self.history_error = None;
+            }
+            Err(error) => self.history_error = Some(error.to_string()),
+        }
+        cx.notify();
+    }
+
+    /// Copy the MCP server entry an AI app needs to reach `Hello mcp`.
+    fn copy_mcp_setup(&mut self, cx: &mut Context<Self>) {
+        let command = std::env::current_exe()
+            .ok()
+            .filter(|path| path.ends_with("Contents/MacOS/Hello"))
+            .unwrap_or_else(|| "/Applications/Hello.app/Contents/MacOS/Hello".into());
+        let setup = serde_json::json!({
+            "mcpServers": {"hello": {"command": command, "args": ["mcp"]}}
+        });
+        let text = serde_json::to_string_pretty(&setup).unwrap_or_default();
+        if arboard::Clipboard::new()
+            .and_then(|mut clipboard| clipboard.set_text(text))
+            .is_ok()
+        {
+            self.mcp_setup_copied = true;
+        }
+        cx.notify();
+    }
+
+    /// Copy what was said, before smart editing and AI polish, to undo their changes.
+    fn copy_history_original(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(entry) = self.history_entries.iter().find(|entry| entry.id == id) else {
+            return;
+        };
+        match arboard::Clipboard::new()
+            .and_then(|mut clipboard| clipboard.set_text(entry.raw_text.clone()))
+        {
+            Ok(()) => {
+                self.history_copied_original = Some(id);
+                self.history_copied = None;
                 self.history_error = None;
             }
             Err(error) => self.history_error = Some(error.to_string()),
@@ -2873,6 +2922,7 @@ impl AppWindow {
                             .flex()
                             .items_center()
                             .justify_between()
+                            .flex_wrap()
                             .gap_3()
                             .child(
                                 div()
@@ -2958,7 +3008,37 @@ impl AppWindow {
                     )
                     .child(text_card("Final text", entry.final_text.clone(), true))
                     .when(show_raw, |detail| {
-                        detail.child(text_card("What you said", entry.raw_text.clone(), false))
+                        let copied_original = self.history_copied_original == Some(id);
+                        detail.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .child(text_card("What you said", entry.raw_text.clone(), false))
+                                .child(
+                                    div().flex().child(
+                                        detail_button(
+                                            Glyph::Copy,
+                                            if copied_original {
+                                                "Copied"
+                                            } else {
+                                                "Copy what you said"
+                                            },
+                                            "copy-original",
+                                        )
+                                        .when(copied_original, |button| {
+                                            button
+                                                .border_color(rgb(0x2a5a3a))
+                                                .text_color(rgb(POSITIVE))
+                                        })
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.copy_history_original(id, cx)
+                                            }),
+                                        ),
+                                    ),
+                                ),
+                        )
                     }),
             )
             .into_any_element()
@@ -4807,6 +4887,26 @@ impl AppWindow {
                                     ),
                         ),
                 )
+                .child(settings_section_label("AI APPS"))
+                .child(
+                    settings_panel().child(
+                        settings_row(
+                            "Share with AI apps",
+                            "AI apps that support MCP can search your dictations and read your meeting notes. Read-only, on this Mac. Copy the setup and add it to the app\u{2019}s MCP settings.",
+                            compact_button(if self.mcp_setup_copied {
+                                "Copied"
+                            } else {
+                                "Copy setup"
+                            })
+                            .id("copy-mcp-setup")
+                            .flex_none()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.copy_mcp_setup(cx);
+                            })),
+                        )
+                        .border_b_0(),
+                    ),
+                )
                 .child(settings_section_label("ABOUT"))
                 .child(
                     settings_panel().child(
@@ -5514,6 +5614,25 @@ impl AppWindow {
                             }))
                     }),
             );
+        let style_position = self.polish_style_spring.render_position(window);
+        let style_widths = [88.0, 74.0, 70.0, 72.0, 84.0];
+        let style_control = sliding_segmented_control(style_position, &style_widths)
+            .id("polish-style")
+            .children(crate::polish::PolishStyle::ALL.into_iter().enumerate().map(
+                |(index, style)| {
+                    sliding_segmented_item(style_widths[index], polish.style == style)
+                        .id(("polish-style", index))
+                        .child(style.label())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if this.settings.polish.style == style {
+                                return;
+                            }
+                            if this.update_settings(cx, |settings| settings.polish.style = style) {
+                                this.polish_style_spring.set_target(index as f32);
+                            }
+                        }))
+                },
+            ));
         settings_panel()
             .child(
                 settings_row(
@@ -5531,6 +5650,11 @@ impl AppWindow {
             .when(polish.enabled, |panel| {
                 panel
                     .child(settings_row("AI model", model_detail, model_control))
+                    .child(settings_row(
+                        "Style",
+                        "Automatic picks one from the app: casual for chats, formal for email, direct for AI assistants",
+                        style_control,
+                    ))
                     .child(
                         settings_row(
                             "Polish dictations",
@@ -10073,6 +10197,11 @@ const SETTINGS_INDEX: &[SearchEntry<Pane>] = &[
         keywords: "ai polish clean up tidy rewrite grammar fillers punctuation model llm",
     },
     SearchEntry {
+        title: "Share with AI apps",
+        page: Pane::General,
+        keywords: "mcp ai apps assistant connect notes meetings dictations share",
+    },
+    SearchEntry {
         title: "Theme",
         page: Pane::Appearance,
         keywords: "dark light auto mode colours colors appearance",
@@ -10337,7 +10466,7 @@ fn format_count(count: usize) -> String {
 
 /// Hello's own release number. The engine underneath keeps its upstream
 /// version (CARGO_PKG_VERSION) for local API and SDK compatibility.
-pub(crate) const APP_VERSION: &str = "1.0.9";
+pub(crate) const APP_VERSION: &str = "1.0.10";
 
 fn theme_index(theme: ColorTheme) -> usize {
     ColorTheme::ALL

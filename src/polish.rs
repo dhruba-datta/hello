@@ -87,25 +87,89 @@ impl PolishLength {
     }
 }
 
+/// How polished text should sound.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PolishStyle {
+    /// Picked from the app the text goes to.
+    #[default]
+    Automatic,
+    Natural,
+    Casual,
+    Formal,
+    /// Clear and direct, for messages to an AI assistant.
+    AiPrompt,
+}
+
+impl PolishStyle {
+    pub const ALL: [Self; 5] = [
+        Self::Automatic,
+        Self::Natural,
+        Self::Casual,
+        Self::Formal,
+        Self::AiPrompt,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Automatic => "Automatic",
+            Self::Natural => "Natural",
+            Self::Casual => "Casual",
+            Self::Formal => "Formal",
+            Self::AiPrompt => "AI prompt",
+        }
+    }
+
+    /// The tone for the prompt; `None` means pick it from the app.
+    fn tone(self) -> Option<&'static str> {
+        match self {
+            Self::Automatic => None,
+            Self::Natural => Some(TONE_NATURAL),
+            Self::Casual => Some(TONE_CASUAL),
+            Self::Formal => Some(TONE_FORMAL),
+            Self::AiPrompt => Some(TONE_AI_PROMPT),
+        }
+    }
+
+    fn encoded(self) -> u8 {
+        Self::ALL
+            .iter()
+            .position(|style| *style == self)
+            .unwrap_or(0) as u8
+    }
+
+    fn decoded(bits: u8) -> Self {
+        Self::ALL.get(bits as usize).copied().unwrap_or_default()
+    }
+}
+
+const TONE_NATURAL: &str = "natural, as the speaker talks";
+const TONE_CASUAL: &str = "casual and friendly, like a chat message";
+const TONE_FORMAL: &str = "polite and well written, like an email";
+const TONE_AI_PROMPT: &str = "clear and direct; it is a message to an AI assistant or a tool";
+const TONE_NOTES: &str = "plain notes";
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default)]
 pub struct PolishSettings {
     /// Off by default: it needs a 2.5 GB download and adds a short wait before pasting.
     pub enabled: bool,
     pub length: PolishLength,
+    pub style: PolishStyle,
 }
 
-/// Bit 0: enabled. Bits 1–2: length.
+/// Bit 0: enabled. Bits 1–2: length. Bits 3–5: style.
 static SETTINGS: AtomicU8 = AtomicU8::new(0);
+
+fn settings_bits(settings: PolishSettings) -> u8 {
+    u8::from(settings.enabled) | settings.length.encoded() << 1 | settings.style.encoded() << 3
+}
 /// Whether the model file is downloaded and verified, refreshed when settings change and
 /// after a download, so the dictation path never touches the disk to find out.
 static MODEL_READY: AtomicBool = AtomicBool::new(false);
 
 pub fn apply_settings(settings: PolishSettings) {
-    SETTINGS.store(
-        u8::from(settings.enabled) | settings.length.encoded() << 1,
-        Ordering::Relaxed,
-    );
+    SETTINGS.store(settings_bits(settings), Ordering::Relaxed);
     refresh_model_state();
     if !settings.enabled {
         stop_server();
@@ -116,7 +180,8 @@ pub fn settings() -> PolishSettings {
     let bits = SETTINGS.load(Ordering::Relaxed);
     PolishSettings {
         enabled: bits & 1 != 0,
-        length: PolishLength::decoded(bits >> 1),
+        length: PolishLength::decoded(bits >> 1 & 0b11),
+        style: PolishStyle::decoded(bits >> 3 & 0b111),
     }
 }
 
@@ -144,19 +209,28 @@ pub fn wanted(text: &str) -> bool {
     ready() && words >= MIN_WORDS && words <= settings().length.max_words()
 }
 
-/// The polished text, or `None` to paste `text` as it is.
-pub fn polish(text: &str, context: &ContextSnapshot) -> Option<String> {
+/// What AI polish did to one dictation.
+pub struct Polished {
+    /// The polished text, or `None` to paste the dictation as spoken.
+    pub text: Option<String>,
+    /// Kept in History: how long it took and, when it fell back, why.
+    pub observation: crate::events::DictationProcessing,
+}
+
+/// Polish `text`, or `None` when AI polish doesn't apply to it.
+pub fn polish(text: &str, context: &ContextSnapshot) -> Option<Polished> {
     if !wanted(text) {
         return None;
     }
     let words = text.split_whitespace().count();
     let started = Instant::now();
     let deadline = started + time_allowed(words);
+    let tone = settings().style.tone().unwrap_or_else(|| tone(context));
     let outcome = wait_until_ready(deadline)
         .ok_or_else(|| "the AI model was not ready in time".to_string())
         .and_then(|port| {
             let remaining = deadline.saturating_duration_since(Instant::now());
-            request(port, text, tone(context), remaining).map_err(|error| {
+            request(port, text, tone, remaining).map_err(|error| {
                 // A helper that stopped answering is restarted for the next dictation.
                 stop_server();
                 error.to_string()
@@ -164,16 +238,24 @@ pub fn polish(text: &str, context: &ContextSnapshot) -> Option<String> {
         })
         .and_then(|reply| accept(text, &reply).map_err(str::to_string));
     let latency_ms = started.elapsed().as_millis() as u64;
-    match outcome {
+    let (text, fallback) = match outcome {
         Ok(polished) => {
             tracing::info!(words, latency_ms, "AI polish applied");
-            Some(polished)
+            (Some(polished), None)
         }
         Err(reason) => {
             tracing::warn!(words, latency_ms, %reason, "AI polish skipped; pasting the dictation as spoken");
-            None
+            (None, Some(reason))
         }
-    }
+    };
+    Some(Polished {
+        text,
+        observation: crate::events::DictationProcessing {
+            profile: "AI polish".into(),
+            latency_ms,
+            fallback,
+        },
+    })
 }
 
 /// Load the model in the background so it is ready when the dictation ends.
@@ -285,7 +367,7 @@ fn tone(context: &ContextSnapshot) -> &'static str {
     ]) || host.contains("claude.ai")
         || host.contains("chatgpt.com")
     {
-        "clear and direct; it is a message to an AI assistant or a tool"
+        TONE_AI_PROMPT
     } else if any(&[
         "slack",
         "whatsapp",
@@ -296,16 +378,16 @@ fn tone(context: &ContextSnapshot) -> &'static str {
         "signal",
         "teams",
     ]) {
-        "casual and friendly, like a chat message"
+        TONE_CASUAL
     } else if any(&["mail", "outlook", "spark", "mimestream", "airmail"])
         || host.contains("mail.google.com")
         || host.contains("outlook.")
     {
-        "polite and well written, like an email"
+        TONE_FORMAL
     } else if any(&["notes", "obsidian", "notion", "bear"]) {
-        "plain notes"
+        TONE_NOTES
     } else {
-        "natural, as the speaker talks"
+        TONE_NATURAL
     }
 }
 
@@ -839,17 +921,19 @@ mod tests {
     fn settings_round_trip_and_length_limits() {
         let before = settings();
         for length in PolishLength::ALL {
-            let wanted = PolishSettings {
-                enabled: true,
-                length,
-            };
-            SETTINGS.store(1 | length.encoded() << 1, Ordering::Relaxed);
-            assert_eq!(settings(), wanted);
+            for style in PolishStyle::ALL {
+                let wanted = PolishSettings {
+                    enabled: true,
+                    length,
+                    style,
+                };
+                SETTINGS.store(settings_bits(wanted), Ordering::Relaxed);
+                assert_eq!(settings(), wanted);
+            }
         }
-        SETTINGS.store(
-            u8::from(before.enabled) | before.length.encoded() << 1,
-            Ordering::Relaxed,
-        );
+        SETTINGS.store(settings_bits(before), Ordering::Relaxed);
+        assert_eq!(PolishStyle::Formal.tone(), Some(TONE_FORMAL));
+        assert_eq!(PolishStyle::Automatic.tone(), None);
         assert_eq!(PolishLength::Short.max_words(), 60);
         let old: PolishSettings = serde_json::from_str("{}").unwrap();
         assert!(!old.enabled);
@@ -893,6 +977,7 @@ mod tests {
         apply_settings(PolishSettings {
             enabled: true,
             length: PolishLength::Any,
+            style: PolishStyle::Automatic,
         });
         // As when a dictation starts: load the model, then measure warm polishing.
         let loading = Instant::now();
@@ -919,7 +1004,7 @@ mod tests {
         ];
         for (application, text) in samples {
             let started = Instant::now();
-            let polished = polish(text, &context(application));
+            let polished = polish(text, &context(application)).and_then(|result| result.text);
             println!(
                 "{application} {} ms\n  in:  {text}\n  out: {polished:?}",
                 started.elapsed().as_millis()

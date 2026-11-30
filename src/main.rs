@@ -57,6 +57,8 @@ mod local_api;
 #[cfg(target_os = "macos")]
 mod login_item;
 #[cfg(target_os = "macos")]
+mod mcp;
+#[cfg(target_os = "macos")]
 mod meeting;
 #[cfg(target_os = "macos")]
 mod meeting_context;
@@ -213,6 +215,8 @@ enum Command {
         #[arg(long)]
         device: Option<String>,
     },
+    /// Let AI apps on this Mac read your dictations and meeting notes (MCP over stdio).
+    Mcp,
     /// Manage the personal command workspace.
     Commands {
         #[command(subcommand)]
@@ -576,6 +580,7 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
+        Command::Mcp => mcp::run(),
         Command::Commands {
             command: CommandsCommand::Init,
         } => {

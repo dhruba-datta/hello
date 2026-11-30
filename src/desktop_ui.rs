@@ -5,7 +5,7 @@ use gpui::{
 
 use gpui::{Image, ImageFormat, img};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crate::app_settings::ColorTheme;
 
@@ -13,6 +13,10 @@ use crate::app_settings::ColorTheme;
 /// palette and drawn through [`rgb`], [`rgba`] or [`tone`], which swap in its light
 /// counterpart while this is set.
 static LIGHT: AtomicBool = AtomicBool::new(false);
+
+/// The Mac's accent colour (System Settings → Appearance), as 0xRRGGBB. Every accent in
+/// the UI is written as [`ACCENT`] and its tints, and drawn in this colour instead.
+static SYSTEM_ACCENT: AtomicU32 = AtomicU32::new(ACCENT);
 
 /// Resolves the user's theme against the system appearance; call before rendering.
 pub(crate) fn apply_theme(theme: ColorTheme, system: WindowAppearance) {
@@ -25,6 +29,73 @@ pub(crate) fn apply_theme(theme: ColorTheme, system: WindowAppearance) {
         ),
     };
     LIGHT.store(light, Ordering::Relaxed);
+    if let Some(accent) = system_accent() {
+        SYSTEM_ACCENT.store(accent, Ordering::Relaxed);
+    }
+}
+
+/// The user's accent colour, read fresh so a change in System Settings shows at the next
+/// redraw.
+#[cfg(target_os = "macos")]
+fn system_accent() -> Option<u32> {
+    use objc2_app_kit::{NSColor, NSColorSpace};
+    let color =
+        NSColor::controlAccentColor().colorUsingColorSpace(&NSColorSpace::sRGBColorSpace())?;
+    let channel = |value: f64| (value.clamp(0.0, 1.0) * 255.0).round() as u32;
+    Some(
+        (channel(color.redComponent()) << 16)
+            | (channel(color.greenComponent()) << 8)
+            | channel(color.blueComponent()),
+    )
+}
+
+#[cfg(not(target_os = "macos"))]
+fn system_accent() -> Option<u32> {
+    None
+}
+
+/// Mixes two 0xRRGGBB colours: `amount` 0 is `from`, 1 is `to`.
+fn mix_hex(from: u32, to: u32, amount: f32) -> u32 {
+    let channel = |shift: u32| {
+        let (a, b) = (
+            ((from >> shift) & 0xff) as f32,
+            ((to >> shift) & 0xff) as f32,
+        );
+        ((a + (b - a) * amount).round() as u32).min(0xff) << shift
+    };
+    channel(16) | channel(8) | channel(0)
+}
+
+/// The accent colour and the tints made from it, in the active theme. `None` for every
+/// colour that is not an accent.
+fn accent_variant(hex: u32) -> Option<u32> {
+    accent_variant_for(hex, SYSTEM_ACCENT.load(Ordering::Relaxed), is_light())
+}
+
+fn accent_variant_for(hex: u32, accent: u32, light: bool) -> Option<u32> {
+    // The surfaces the accent tints are laid over: cards and recessed wells.
+    let (surface, canvas) = if light {
+        (0xffffff, 0xf5f5f7)
+    } else {
+        (0x242427, 0x18181b)
+    };
+    Some(match hex {
+        ACCENT | 0x3b5cf6 => accent,
+        // Accent text and small marks need more contrast than a fill.
+        ACCENT_SOFT => {
+            if light {
+                mix_hex(accent, 0x000000, 0.15)
+            } else {
+                mix_hex(accent, 0xffffff, 0.35)
+            }
+        }
+        // Accent-tinted panels: selected tiles, notes and banners.
+        0x1a2a44 => mix_hex(surface, accent, if light { 0.12 } else { 0.2 }),
+        0x1f2a3d => mix_hex(surface, accent, if light { 0.07 } else { 0.1 }),
+        0x1b2c47 => mix_hex(surface, accent, if light { 0.16 } else { 0.24 }),
+        0x0e1522 => mix_hex(canvas, accent, 0.08),
+        _ => return None,
+    })
 }
 
 pub(crate) fn is_light() -> bool {
@@ -49,7 +120,13 @@ pub(crate) fn rgba(hex: u32) -> Rgba {
 }
 
 fn themed(hex: u32) -> u32 {
-    if is_light() { light_variant(hex) } else { hex }
+    if let Some(accent) = accent_variant(hex) {
+        accent
+    } else if is_light() {
+        light_variant(hex)
+    } else {
+        hex
+    }
 }
 
 /// The light-palette counterpart of a dark-palette color. Named colors map by hand;
@@ -195,24 +272,50 @@ impl NavigationIcon {
     }
 }
 
-/// Rendered from SVG at 4x its 24-unit grid so the strokes stay crisp on
-/// Retina displays when drawn at sidebar size.
-fn navigation_icon(icon: NavigationIcon, selected: bool) -> AnyElement {
-    let ink = if is_light() { "#1d1d1f" } else { "#ffffff" };
+impl NavigationIcon {
+    /// Each page's own colour, like the icons in System Settings.
+    fn tint(self) -> u32 {
+        match self {
+            Self::General | Self::Profile | Self::HudLab => 0x8e8e93,
+            Self::Settings => TINT_BLUE,
+            Self::Typing => TINT_TEAL,
+            Self::Appearance => 0x48484a,
+            Self::Sounds => TINT_PINK,
+            Self::Modes => TINT_PURPLE,
+            Self::Commands => 0x34c759,
+            Self::Dictionary => TINT_ORANGE,
+            Self::Meetings => 0xff453a,
+            Self::History | Self::Activity => TINT_INDIGO,
+        }
+    }
+}
+
+/// A white line icon on a rounded colour tile, like the sidebar in System Settings.
+/// Rendered from SVG at 4x its 24-unit grid so the strokes stay crisp on Retina
+/// displays.
+fn navigation_icon(icon: NavigationIcon) -> AnyElement {
     let svg = format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">{}</svg>"##,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{}</svg>"##,
         icon.line_icon()
-    )
-    .replace("#ffffff", ink);
+    );
+    let tint = icon.tint();
     div()
-        .size(px(17.0))
-        .opacity(if selected { 1.0 } else { 0.72 })
+        .size(px(22.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(6.0))
+        .bg(gpui::linear_gradient(
+            180.0,
+            gpui::linear_color_stop(gpui::rgb(mix_hex(tint, 0xffffff, 0.12)), 0.0),
+            gpui::linear_color_stop(gpui::rgb(tint), 1.0),
+        ))
         .child(
             img(Arc::new(Image::from_bytes(
                 ImageFormat::Svg,
                 svg.into_bytes(),
             )))
-            .size(px(17.0)),
+            .size(px(14.0)),
         )
         .into_any_element()
 }
@@ -256,8 +359,8 @@ pub(crate) const WINDOW: Tone = Tone(0x1c1c1eff);
 pub(crate) const CONTENT: Tone = Tone(0x1c1c1eff);
 /// A recessed list column inside a sheet.
 pub(crate) const SIDEBAR: Tone = Tone(0x19191cff);
-/// The sidebar: solid, with a faint indigo tint at the top.
-const SIDEBAR_TOP: u32 = 0x22212f;
+/// The sidebar: solid and neutral, a shade apart from the content like Finder's.
+const SIDEBAR_TOP: u32 = 0x1d1d21;
 const SIDEBAR_BOTTOM: u32 = 0x18181b;
 const NAV_SELECTED: u32 = 0x2f2f36;
 const NAV_SELECTED_EDGE: u32 = 0x3b3b44;
@@ -351,7 +454,7 @@ pub(crate) fn navigation_item(icon: NavigationIcon, selected: bool) -> Div {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(navigation_icon(icon, selected)),
+                .child(navigation_icon(icon)),
         )
 }
 
@@ -607,10 +710,16 @@ pub(crate) fn toggle(position: f32) -> AnyElement {
 }
 
 /// Group headings read like Apple's grouped lists: title case, not all caps.
+/// Words that stay in capitals in headings.
+const HEADING_ACRONYMS: [&str; 3] = ["AI", "API", "URL"];
+
 fn heading_case(label: &str) -> String {
     label
         .split(' ')
         .map(|word| {
+            if HEADING_ACRONYMS.contains(&word) {
+                return word.to_string();
+            }
             let lower = word.to_lowercase();
             let mut chars = lower.chars();
             match chars.next() {
@@ -993,7 +1102,8 @@ impl Glyph {
 
 /// Accent tints for page badges. Each badge pairs a white glyph with a dark
 /// tinted square so colour reads as identity, not decoration.
-pub(crate) const TINT_BLUE: u32 = 0x0a84ff;
+// One step off ACCENT, so badges stay blue whatever the Mac's accent colour is.
+pub(crate) const TINT_BLUE: u32 = 0x0a84fe;
 pub(crate) const TINT_PURPLE: u32 = 0xbf5af2;
 pub(crate) const TINT_GREEN: u32 = 0x30d158;
 pub(crate) const TINT_ORANGE: u32 = 0xff9f0a;
@@ -1210,7 +1320,31 @@ pub(crate) fn group_heading(label: impl Into<String>, count: Option<usize>) -> D
 
 #[cfg(test)]
 mod tests {
-    use super::{segmented_geometry, split_sided_keycap};
+    use super::{
+        ACCENT, ACCENT_SOFT, TINT_BLUE, accent_variant_for, heading_case, segmented_geometry,
+        split_sided_keycap,
+    };
+
+    #[test]
+    fn headings_keep_acronyms_in_capitals() {
+        assert_eq!(heading_case("AI POLISH"), "AI Polish");
+        assert_eq!(heading_case("SMART EDITING"), "Smart Editing");
+    }
+
+    #[test]
+    fn accents_follow_the_macs_accent_colour() {
+        let pink = 0xff2d92;
+        assert_eq!(accent_variant_for(ACCENT, pink, false), Some(pink));
+        assert_eq!(accent_variant_for(ACCENT, pink, true), Some(pink));
+        // Softer accent text is lighter on dark and darker on light, but still pink.
+        let soft_dark = accent_variant_for(ACCENT_SOFT, pink, false).unwrap();
+        let soft_light = accent_variant_for(ACCENT_SOFT, pink, true).unwrap();
+        assert!(soft_dark & 0xff > pink & 0xff);
+        assert!(soft_light >> 16 < pink >> 16);
+        // Page badges keep their own colour, and other colours are left alone.
+        assert_eq!(accent_variant_for(TINT_BLUE, pink, false), None);
+        assert_eq!(accent_variant_for(0x242427, pink, false), None);
+    }
 
     #[test]
     fn side_badges_only_apply_to_sided_modifiers() {

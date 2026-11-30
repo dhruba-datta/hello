@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::process::Command as ProcessCommand;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -61,6 +61,7 @@ use crate::onboarding::{
 };
 use crate::personal_commands::{HostState, StatusContext, StatusSnapshot, StatusTransformation};
 use crate::recognition::CommandModelStatus;
+use crate::settings_search::SearchEntry;
 use crate::text_input::{
     Changed as TextChanged, Dismissed as TextDismissed, Navigate as TextNavigate,
     Submitted as TextSubmitted, TextInput,
@@ -215,7 +216,12 @@ fn settings_pane(content: Div) -> AnyElement {
     settings_pane_titled("Settings", "settings-scroll", content)
 }
 
+/// Preview only: how far to scroll settings pages down, so a screenshot can show the end
+/// of a long page. Always 0 in the app.
+static PREVIEW_SCROLL: AtomicU32 = AtomicU32::new(0);
+
 fn settings_pane_titled(title: &'static str, scroll_id: &'static str, content: Div) -> AnyElement {
+    let preview_scroll = PREVIEW_SCROLL.load(Ordering::Relaxed) as f32;
     div()
         .size_full()
         .flex()
@@ -230,14 +236,19 @@ fn settings_pane_titled(title: &'static str, scroll_id: &'static str, content: D
                 .pt_1()
                 .pb_7()
                 .child(
-                    div().w_full().flex().justify_center().child(
-                        content
-                            .w_full()
-                            .max_w(px(PANE_CONTENT_WIDTH))
-                            .min_w_0()
-                            .relative()
-                            .debug_selector(|| "settings-content".into()),
-                    ),
+                    div()
+                        .w_full()
+                        .mt(px(-preview_scroll))
+                        .flex()
+                        .justify_center()
+                        .child(
+                            content
+                                .w_full()
+                                .max_w(px(PANE_CONTENT_WIDTH))
+                                .min_w_0()
+                                .relative()
+                                .debug_selector(|| "settings-content".into()),
+                        ),
                 ),
         )
         .into_any_element()
@@ -614,14 +625,14 @@ impl Pane {
         Self::Profile,
         Self::General,
         Self::Settings,
-        Self::Typing,
-        Self::Appearance,
-        Self::Sounds,
+        Self::Dictionary,
         Self::Modes,
         Self::Commands,
-        Self::Dictionary,
+        Self::Typing,
         Self::Meetings,
         Self::History,
+        Self::Appearance,
+        Self::Sounds,
         Self::HudLab,
         Self::Activity,
     ];
@@ -667,11 +678,16 @@ impl Pane {
     /// The sidebar heading each pane is listed under.
     fn group(self) -> &'static str {
         match self {
-            Self::Profile | Self::General | Self::Settings | Self::Typing => "GENERAL",
-            Self::Appearance | Self::Sounds => "PERSONALIZE",
-            Self::Modes | Self::Commands | Self::Dictionary => "WORKFLOWS",
-            Self::Meetings | Self::History => "LIBRARY",
-            Self::HudLab | Self::Activity => "DEVELOPER",
+            // General leads without a heading, like the first group in System Settings.
+            Self::Profile | Self::General => "",
+            // Everything that turns your voice or keys into text.
+            Self::Settings | Self::Dictionary | Self::Modes | Self::Commands | Self::Typing => {
+                "Writing"
+            }
+            // What Hello has kept for you.
+            Self::Meetings | Self::History => "Library",
+            Self::Appearance | Self::Sounds => "Look & Sound",
+            Self::HudLab | Self::Activity => "Developer",
         }
     }
 
@@ -913,6 +929,13 @@ impl ApplicationCatalogState {
 }
 
 /// A helper model download started from the Languages settings.
+/// The AI polish model being fetched in the background.
+struct PolishDownload {
+    bytes: Arc<AtomicU64>,
+    canceled: Arc<AtomicBool>,
+    done: Receiver<std::result::Result<(), String>>,
+}
+
 struct LanguageDownload {
     model: TranscriptionModelId,
     bytes: Arc<AtomicU64>,
@@ -1083,6 +1106,10 @@ pub struct AppWindow {
     appearance_clock: Instant,
     smart_editing_toggles: [ToggleSpring; SMART_EDITING_ROWS.len()],
     bangla_digits_spring: ToggleSpring,
+    polish_toggle: ToggleSpring,
+    polish_length_spring: ToggleSpring,
+    polish_download: Option<PolishDownload>,
+    polish_download_error: Option<String>,
     transcription_hints: ProcessingInput,
     transcription_picker_language: Option<String>,
     transcription_status: PreparationStatus,
@@ -1155,6 +1182,9 @@ pub struct AppWindow {
     selected_event: Option<usize>,
     history: Option<History>,
     history_search: ProcessingInput,
+    /// The search field at the top of the sidebar, and the result the keyboard is on.
+    settings_search: ProcessingInput,
+    settings_search_selected: usize,
     history_entries: Vec<HistoryEntry>,
     history_insights: HistoryInsights,
     selected_history: Option<u64>,
@@ -1186,6 +1216,7 @@ impl AppWindow {
                         let application_catalog_changed = window.poll_application_catalog();
                         let transcription_changed = window.poll_transcription_download()
                             | window.poll_language_download()
+                            | window.poll_polish_download()
                             | window.poll_speaker_download();
                         let setup_changed = window.poll_setup(false);
                         let command_model_status = if window.preview {
@@ -1253,6 +1284,20 @@ impl AppWindow {
                     || preview.confirm_release_microphone,
                 ..AppSettings::default()
             };
+            if let Some(scroll) = std::env::var("HELLO_PREVIEW_SCROLL")
+                .ok()
+                .and_then(|value| value.parse().ok())
+            {
+                PREVIEW_SCROLL.store(scroll, Ordering::Relaxed);
+            }
+            settings.polish.enabled = std::env::var_os("HELLO_PREVIEW_POLISH").is_some();
+            crate::polish::refresh_model_state();
+            // Lets a preview show either theme without touching the real settings.
+            match std::env::var("HELLO_PREVIEW_THEME").as_deref() {
+                Ok("light") => settings.theme = crate::app_settings::ColorTheme::Light,
+                Ok("dark") => settings.theme = crate::app_settings::ColorTheme::Dark,
+                _ => {}
+            }
             if let Some((language, _)) = &preview.transcription_picker
                 && let Some(choice) = preview_choices(language).first()
             {
@@ -1436,6 +1481,13 @@ impl AppWindow {
             history
         };
         let history_search = Self::history_search_input(cx);
+        // A preview can start with a search typed, to show the results.
+        let initial_search = preview
+            .is_some()
+            .then(|| std::env::var("HELLO_PREVIEW_SEARCH").ok())
+            .flatten()
+            .unwrap_or_default();
+        let settings_search = Self::settings_search_input(&initial_search, cx);
         let mut dictionary = Self::dictionary_editor(cx);
         if preview.is_some() {
             dictionary.dictionary = sample_dictionary();
@@ -1531,6 +1583,12 @@ impl AppWindow {
             ) as f32),
             smart_editing_toggles: smart_editing_flags(settings.smart_editing)
                 .map(ToggleSpring::new),
+            polish_toggle: ToggleSpring::new(settings.polish.enabled),
+            polish_length_spring: ToggleSpring::at(
+                polish_length_index(settings.polish.length) as f32
+            ),
+            polish_download: None,
+            polish_download_error: None,
             transcription_hints,
             transcription_picker_language: preview_picker.map(|(language, _)| language.clone()),
             transcription_status: PreparationStatus {
@@ -1652,6 +1710,8 @@ impl AppWindow {
             selected_event: None,
             history,
             history_search,
+            settings_search,
+            settings_search_selected: 0,
             history_entries: Vec::new(),
             history_insights: HistoryInsights::default(),
             selected_history: None,
@@ -2344,6 +2404,62 @@ impl AppWindow {
             selected.and_then(|selected| self.events.iter().position(|event| event == &selected));
     }
 
+    fn settings_search_input(initial: &str, cx: &mut Context<Self>) -> ProcessingInput {
+        let entity = cx.new(|cx| TextInput::picker(cx, "Search settings", initial));
+        let changed = cx.subscribe(&entity, |this, _, _: &TextChanged, cx| {
+            this.settings_search_selected = 0;
+            cx.notify();
+        });
+        let navigate = cx.subscribe(&entity, |this, _, event: &TextNavigate, cx| {
+            let count = this.settings_search_results(cx).len();
+            if count > 0 {
+                let next = this.settings_search_selected as i32 + event.0;
+                this.settings_search_selected = next.clamp(0, count as i32 - 1) as usize;
+                cx.notify();
+            }
+        });
+        let submitted = cx.subscribe(&entity, |this, _, _: &TextSubmitted, cx| {
+            let results = this.settings_search_results(cx);
+            if let Some(page) = results
+                .get(this.settings_search_selected)
+                .or(results.first())
+                .map(|entry| entry.page)
+            {
+                this.open_settings_search_result(page, cx);
+            }
+        });
+        let dismissed = cx.subscribe(&entity, |this, _, _: &TextDismissed, cx| {
+            this.clear_settings_search(cx);
+        });
+        ProcessingInput {
+            entity,
+            _subscriptions: vec![changed, navigate, submitted, dismissed],
+        }
+    }
+
+    /// The settings matching the sidebar search, on pages this build shows.
+    fn settings_search_results(&self, cx: &App) -> Vec<&'static SearchEntry<Pane>> {
+        let query = self.settings_search.entity.read(cx).text().to_string();
+        let panes = Pane::all(crate::DEVELOPER_FEATURES_ENABLED);
+        crate::settings_search::search(SETTINGS_INDEX, &query)
+            .into_iter()
+            .filter(|entry| panes.contains(&entry.page))
+            .collect()
+    }
+
+    fn open_settings_search_result(&mut self, page: Pane, cx: &mut Context<Self>) {
+        self.clear_settings_search(cx);
+        self.select_pane(page, cx);
+    }
+
+    fn clear_settings_search(&mut self, cx: &mut Context<Self>) {
+        self.settings_search_selected = 0;
+        self.settings_search
+            .entity
+            .update(cx, |input, cx| input.set_text("", cx));
+        cx.notify();
+    }
+
     fn history_search_input(cx: &mut Context<Self>) -> ProcessingInput {
         let entity = cx.new(|cx| TextInput::picker(cx, "Search history", ""));
         let changed = cx.subscribe(&entity, |this, _, _: &TextChanged, cx| {
@@ -2920,6 +3036,72 @@ impl AppWindow {
             )
             .on_click(cx.listener(|this, _, _, cx| this.select_pane(Pane::Profile, cx)));
 
+        // While searching, matching settings take the place of the page list.
+        let searching = !self
+            .settings_search
+            .entity
+            .read(cx)
+            .text()
+            .trim()
+            .is_empty();
+        let search_results = if searching {
+            let results = self.settings_search_results(cx);
+            let selected = self
+                .settings_search_selected
+                .min(results.len().saturating_sub(1));
+            let rows: Vec<AnyElement> = results
+                .into_iter()
+                .enumerate()
+                .map(|(index, entry)| {
+                    let page = entry.page;
+                    navigation_item(page.icon(), index == selected)
+                        .id(("settings-search-result", index))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .child(entry.title),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .pr_1()
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::NORMAL)
+                                .text_color(rgba(crate::desktop_ui::SIDEBAR_SECONDARY))
+                                .child(page.label()),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_settings_search_result(page, cx);
+                        }))
+                        .into_any_element()
+                })
+                .collect();
+            Some(if rows.is_empty() {
+                div()
+                    .px_3()
+                    .pt_3()
+                    .text_size(px(12.0))
+                    .text_color(rgba(crate::desktop_ui::SIDEBAR_SECONDARY))
+                    .child("No settings match.")
+                    .into_any_element()
+            } else {
+                div()
+                    .pt_2()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .children(rows)
+                    .into_any_element()
+            })
+        } else {
+            None
+        };
+        let groups = if searching { Vec::new() } else { groups };
+
         sidebar_frame()
             .w(px(SIDEBAR_WIDTH))
             .px(px(10.0))
@@ -2927,21 +3109,30 @@ impl AppWindow {
             .pb_4()
             .flex()
             .flex_col()
+            .child(
+                div()
+                    .px(px(2.0))
+                    .pb_1()
+                    .child(self.settings_search.entity.clone()),
+            )
+            .children(search_results)
             .children(groups.into_iter().map(|(group, items)| {
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(2.0))
-                    .child(
-                        div()
-                            .px_3()
-                            .pt(px(14.0))
-                            .pb(px(4.0))
-                            .text_size(px(11.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgba(crate::desktop_ui::SIDEBAR_SECONDARY))
-                            .child(group),
-                    )
+                    .when(!group.is_empty(), |section| {
+                        section.child(
+                            div()
+                                .px_3()
+                                .pt(px(14.0))
+                                .pb(px(4.0))
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgba(crate::desktop_ui::SIDEBAR_SECONDARY))
+                                .child(group),
+                        )
+                    })
                     .children(items)
             }))
             .child(div().flex_1())
@@ -4141,6 +4332,7 @@ impl AppWindow {
 
     fn render_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let languages = self.render_languages(window, cx);
+        let polish = self.render_polish(window, cx);
         let permission_warnings = self.render_permission_warnings(cx);
         let hotkey_control = self.render_hotkey_setting_control(HotkeyKind::Dictation, window, cx);
         let paste_last_control = self.render_hotkey_control(HotkeyKind::PasteLast, window, cx);
@@ -4483,7 +4675,9 @@ impl AppWindow {
                                 settings_panel()
                                     .children(smart_editing_rows)
                                     .child(bangla_digits_row),
-                            ),
+                            )
+                            .child(settings_section_label("AI POLISH"))
+                            .child(polish),
         )
     }
 
@@ -5175,6 +5369,178 @@ impl AppWindow {
             bytes,
             done: receiver,
         });
+    }
+
+    fn set_polish_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.update_settings(cx, |settings| settings.polish.enabled = enabled) {
+            self.polish_toggle.set_enabled(enabled);
+            if enabled {
+                self.start_polish_download();
+            }
+        }
+    }
+
+    /// Fetch the AI polish model unless it is already here or on its way.
+    fn start_polish_download(&mut self) {
+        if self.preview
+            || self.polish_download.is_some()
+            || crate::polish::model_installed()
+            || !crate::polish::runtime_available()
+        {
+            return;
+        }
+        let bytes = Arc::new(AtomicU64::new(0));
+        let canceled = Arc::new(AtomicBool::new(false));
+        let (sender, receiver) = sync_channel(1);
+        let (progress, cancel) = (bytes.clone(), canceled.clone());
+        thread::spawn(move || {
+            let result = crate::polish::download_model(&cancel, &progress)
+                .map_err(|error| error.to_string());
+            let _ = sender.send(result);
+        });
+        self.polish_download_error = None;
+        self.polish_download = Some(PolishDownload {
+            bytes,
+            canceled,
+            done: receiver,
+        });
+    }
+
+    fn poll_polish_download(&mut self) -> bool {
+        let Some(download) = &self.polish_download else {
+            return false;
+        };
+        match download.done.try_recv() {
+            Ok(result) => {
+                let canceled = download.canceled.load(Ordering::Relaxed);
+                self.polish_download = None;
+                if let Err(error) = result
+                    && !canceled
+                {
+                    self.polish_download_error = Some(error);
+                }
+                crate::polish::refresh_model_state();
+                true
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => true,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.polish_download = None;
+                true
+            }
+        }
+    }
+
+    fn render_polish(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let polish = self.settings.polish;
+        let enabled_position = self.polish_toggle.render_position(window);
+        let available = crate::polish::runtime_available();
+        let installed = crate::polish::model_installed();
+        let gigabytes = |bytes: u64| bytes as f64 / 1_000_000_000.0;
+        let total = gigabytes(crate::polish::MODEL_BYTES);
+        let (model_detail, model_control): (String, AnyElement) = if !available {
+            (
+                "This copy of Hello doesn't include the AI helper.".into(),
+                div().into_any_element(),
+            )
+        } else if installed {
+            (
+                format!(
+                    "{} · {total:.1} GB · on this Mac",
+                    crate::polish::MODEL_NAME
+                ),
+                icon_chip(glyph(Glyph::Bolt, 12.0, 0x30d158), "Ready")
+                    .text_color(rgb(POSITIVE))
+                    .into_any_element(),
+            )
+        } else if let Some(download) = &self.polish_download {
+            let received = gigabytes(download.bytes.load(Ordering::Relaxed));
+            (
+                format!("Downloading {received:.1} of {total:.1} GB"),
+                compact_button("Cancel")
+                    .id("polish-download-cancel")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(download) = &this.polish_download {
+                            download.canceled.store(true, Ordering::Relaxed);
+                        }
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            )
+        } else {
+            (
+                self.polish_download_error.clone().unwrap_or_else(|| {
+                    format!(
+                        "{} · {total:.1} GB download, needed before polishing",
+                        crate::polish::MODEL_NAME
+                    )
+                }),
+                glyph_button(
+                    Glyph::Plus,
+                    if self.polish_download_error.is_some() {
+                        "Try again".to_string()
+                    } else {
+                        format!("Download {total:.1} GB")
+                    },
+                )
+                .id("polish-download")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.start_polish_download();
+                    cx.notify();
+                }))
+                .into_any_element(),
+            )
+        };
+        let length_position = self.polish_length_spring.render_position(window);
+        let length_widths = [116.0, 124.0, 92.0];
+        let length_control = sliding_segmented_control(length_position, &length_widths)
+            .id("polish-length")
+            .children(
+                crate::polish::PolishLength::ALL
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, length)| {
+                        sliding_segmented_item(length_widths[index], polish.length == length)
+                            .id(("polish-length", index))
+                            .child(length.label())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if this.settings.polish.length == length {
+                                    return;
+                                }
+                                if this
+                                    .update_settings(cx, |settings| settings.polish.length = length)
+                                {
+                                    this.polish_length_spring.set_target(index as f32);
+                                }
+                            }))
+                    }),
+            );
+        settings_panel()
+            .child(
+                settings_row(
+                    "Polish with on-device AI",
+                    "Removes filler words and false starts, keeps your corrections and fixes punctuation. Runs on your Mac.",
+                    toggle(enabled_position),
+                )
+                .when(!polish.enabled, |row| row.border_b_0())
+                .id("polish-setting")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let enabled = !this.settings.polish.enabled;
+                    this.set_polish_enabled(enabled, cx);
+                })),
+            )
+            .when(polish.enabled, |panel| {
+                panel
+                    .child(settings_row("AI model", model_detail, model_control))
+                    .child(
+                        settings_row(
+                            "Polish dictations",
+                            "Longer ones wait about 1 second more per 30 words before pasting",
+                            length_control,
+                        )
+                        .border_b_0(),
+                    )
+            })
+            .into_any_element()
     }
 
     fn poll_language_download(&mut self) -> bool {
@@ -9519,6 +9885,225 @@ fn recording_audio_index(behavior: RecordingAudioBehavior) -> usize {
     }
 }
 
+/// Every setting the sidebar search can find, in sidebar order.
+const SETTINGS_INDEX: &[SearchEntry<Pane>] = &[
+    SearchEntry {
+        title: "Launch at login",
+        page: Pane::General,
+        keywords: "startup start open automatically boot login",
+    },
+    SearchEntry {
+        title: "Show menu bar icon",
+        page: Pane::General,
+        keywords: "menu bar status icon tray",
+    },
+    SearchEntry {
+        title: "Show Dock icon",
+        page: Pane::General,
+        keywords: "dock icon hide",
+    },
+    SearchEntry {
+        title: "Quit Hello",
+        page: Pane::General,
+        keywords: "quit exit close stop background running",
+    },
+    SearchEntry {
+        title: "Check for updates",
+        page: Pane::General,
+        keywords: "update version upgrade about new",
+    },
+    SearchEntry {
+        title: "Speech model",
+        page: Pane::Settings,
+        keywords: "local transcription model parakeet whisper download english language",
+    },
+    SearchEntry {
+        title: "Microphone",
+        page: Pane::Settings,
+        keywords: "mic input device headset airpods audio",
+    },
+    SearchEntry {
+        title: "Recognition hints",
+        page: Pane::Settings,
+        keywords: "names terms vocabulary spelling hints",
+    },
+    SearchEntry {
+        title: "Bangla + English",
+        page: Pane::Settings,
+        keywords: "bangla bengali language mixed bilingual two languages",
+    },
+    SearchEntry {
+        title: "Language",
+        page: Pane::Settings,
+        keywords: "auto detect detector language",
+    },
+    SearchEntry {
+        title: "Dictation shortcut",
+        page: Pane::Settings,
+        keywords: "hotkey shortcut key option fn hold keyboard",
+    },
+    SearchEntry {
+        title: "Double-tap to lock",
+        page: Pane::Settings,
+        keywords: "hands free lock double tap continuous",
+    },
+    SearchEntry {
+        title: "Paste last dictation",
+        page: Pane::Settings,
+        keywords: "repaste paste again last shortcut",
+    },
+    SearchEntry {
+        title: "While dictating",
+        page: Pane::Settings,
+        keywords: "mute pause music media audio volume",
+    },
+    SearchEntry {
+        title: "Remove filler words",
+        page: Pane::Settings,
+        keywords: "um uh erm fillers clean smart editing",
+    },
+    SearchEntry {
+        title: "Scratch that",
+        page: Pane::Settings,
+        keywords: "delete undo sentence smart editing",
+    },
+    SearchEntry {
+        title: "Spoken line breaks",
+        page: Pane::Settings,
+        keywords: "new line paragraph enter smart editing",
+    },
+    SearchEntry {
+        title: "Numbered lists",
+        page: Pane::Settings,
+        keywords: "list number bullet smart editing",
+    },
+    SearchEntry {
+        title: "End with a full stop",
+        page: Pane::Settings,
+        keywords: "period punctuation dot smart editing",
+    },
+    SearchEntry {
+        title: "Bangla full stop",
+        page: Pane::Settings,
+        keywords: "dari danda punctuation bengali",
+    },
+    SearchEntry {
+        title: "Numbers in Bangla",
+        page: Pane::Settings,
+        keywords: "digits numerals bengali",
+    },
+    SearchEntry {
+        title: "Help tune Bangla",
+        page: Pane::Settings,
+        keywords: "samples recordings improve accuracy bengali",
+    },
+    SearchEntry {
+        title: "Dictionary words",
+        page: Pane::Dictionary,
+        keywords: "words names terms spelling custom vocabulary add word",
+    },
+    SearchEntry {
+        title: "Snippets",
+        page: Pane::Dictionary,
+        keywords: "snippet text expansion phrase address signature sign off",
+    },
+    SearchEntry {
+        title: "Modes",
+        page: Pane::Modes,
+        keywords: "per app style replacements transformations rules mode",
+    },
+    SearchEntry {
+        title: "Voice commands",
+        page: Pane::Commands,
+        keywords: "commands voice control send stop personal",
+    },
+    SearchEntry {
+        title: "Suggest while typing",
+        page: Pane::Typing,
+        keywords: "autocomplete prediction tab suggestions hello type",
+    },
+    SearchEntry {
+        title: "Learn from what you type",
+        page: Pane::Typing,
+        keywords: "learning privacy words typing",
+    },
+    SearchEntry {
+        title: "Forget everything",
+        page: Pane::Typing,
+        keywords: "reset clear learned data delete typing",
+    },
+    SearchEntry {
+        title: "Detect meetings",
+        page: Pane::Meetings,
+        keywords: "meeting zoom teams meet call record notes notetaker",
+    },
+    SearchEntry {
+        title: "Keep audio",
+        page: Pane::Meetings,
+        keywords: "audio recordings retention days storage meeting",
+    },
+    SearchEntry {
+        title: "Use Calendar",
+        page: Pane::Meetings,
+        keywords: "calendar events attendees invites meeting",
+    },
+    SearchEntry {
+        title: "Tell speakers apart",
+        page: Pane::Meetings,
+        keywords: "speakers voices who spoke meeting",
+    },
+    SearchEntry {
+        title: "Take notes",
+        page: Pane::Meetings,
+        keywords: "record meeting start notes notetaker",
+    },
+    SearchEntry {
+        title: "History",
+        page: Pane::History,
+        keywords: "past dictations transcripts search copy",
+    },
+    SearchEntry {
+        title: "Keep history",
+        page: Pane::History,
+        keywords: "retention days delete clear privacy history",
+    },
+    SearchEntry {
+        title: "Polish with on-device AI",
+        page: Pane::Settings,
+        keywords: "ai polish clean up tidy rewrite grammar fillers punctuation model llm",
+    },
+    SearchEntry {
+        title: "Theme",
+        page: Pane::Appearance,
+        keywords: "dark light auto mode colours colors appearance",
+    },
+    SearchEntry {
+        title: "Indicator position",
+        page: Pane::Appearance,
+        keywords: "top bottom left right center place screen hud",
+    },
+    SearchEntry {
+        title: "Indicator style",
+        page: Pane::Appearance,
+        keywords: "wave orb line dots pulse classic hud animation",
+    },
+    SearchEntry {
+        title: "Sound volume",
+        page: Pane::Sounds,
+        keywords: "volume loud quiet mute tones sound",
+    },
+    SearchEntry {
+        title: "Dictation sounds",
+        page: Pane::Sounds,
+        keywords: "sound theme chime glass marimba pop arcade classic soft",
+    },
+    SearchEntry {
+        title: "Display name",
+        page: Pane::Profile,
+        keywords: "name profile account",
+    },
+];
+
 const SMART_EDITING_ROWS: [(&str, &str); 6] = [
     ("Remove filler words", "Drop um, uh, and erm from dictation"),
     (
@@ -9567,6 +10152,13 @@ fn smart_editing_with_flags(
         bangla_punctuation: flags[5],
         ..options
     }
+}
+
+fn polish_length_index(length: crate::polish::PolishLength) -> usize {
+    crate::polish::PolishLength::ALL
+        .iter()
+        .position(|candidate| *candidate == length)
+        .unwrap_or(0)
 }
 
 fn bangla_digits_index(choice: BanglaDigits) -> usize {
@@ -12938,6 +13530,18 @@ mod tests {
     }
 
     #[test]
+    fn every_indexed_setting_is_found_by_its_own_name() {
+        for entry in SETTINGS_INDEX {
+            let results = crate::settings_search::search(SETTINGS_INDEX, entry.title);
+            assert!(
+                results.iter().any(|result| result.title == entry.title),
+                "{} is not found by its name",
+                entry.title
+            );
+        }
+    }
+
+    #[test]
     fn production_navigation_keeps_commands_available_as_an_opt_in() {
         assert_eq!(
             Pane::all(false),
@@ -12945,14 +13549,14 @@ mod tests {
                 Pane::Profile,
                 Pane::General,
                 Pane::Settings,
-                Pane::Typing,
-                Pane::Appearance,
-                Pane::Sounds,
+                Pane::Dictionary,
                 Pane::Modes,
                 Pane::Commands,
-                Pane::Dictionary,
+                Pane::Typing,
                 Pane::Meetings,
                 Pane::History,
+                Pane::Appearance,
+                Pane::Sounds,
             ]
         );
     }
@@ -12965,14 +13569,14 @@ mod tests {
                 Pane::Profile,
                 Pane::General,
                 Pane::Settings,
-                Pane::Typing,
-                Pane::Appearance,
-                Pane::Sounds,
+                Pane::Dictionary,
                 Pane::Modes,
                 Pane::Commands,
-                Pane::Dictionary,
+                Pane::Typing,
                 Pane::Meetings,
                 Pane::History,
+                Pane::Appearance,
+                Pane::Sounds,
                 Pane::HudLab,
                 Pane::Activity,
             ]

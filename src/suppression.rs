@@ -118,6 +118,53 @@ pub fn physical_modifier_flags() -> u64 {
     unsafe { CGEventSourceFlagsState(HID_SYSTEM_STATE) }
 }
 
+// What the event tap last heard: the modifier flags and the key held down (code + 1,
+// 0 for none). Secure input stops events reaching the tap, so these fall behind the
+// keyboard while it is on.
+static HEARD_FLAGS: AtomicU64 = AtomicU64::new(0);
+static HEARD_KEY: AtomicU64 = AtomicU64::new(0);
+
+fn note_heard(input: InputEvent) {
+    match input {
+        InputEvent::Flags(flags) => HEARD_FLAGS.store(flags, Ordering::Relaxed),
+        InputEvent::Key { code, down, flags } => {
+            HEARD_FLAGS.store(flags, Ordering::Relaxed);
+            let code = u64::from(code) + 1;
+            if down {
+                HEARD_KEY.store(code, Ordering::Relaxed);
+            } else {
+                let _ = HEARD_KEY.compare_exchange(code, 0, Ordering::Relaxed, Ordering::Relaxed);
+            }
+        }
+        InputEvent::MouseDown | InputEvent::TapDisabled => {}
+    }
+}
+
+/// Whether the dictation shortcut is held on the keyboard right now although the event
+/// tap never heard it go down: the press was really lost, for example to secure input.
+pub fn shortcut_held_but_unheard(binding: RuntimeHotkey) -> bool {
+    if binding.is_empty() {
+        return false;
+    }
+    let held = binding.exact_modifiers(physical_modifier_flags())
+        // SAFETY: HID state is a process-independent CoreGraphics query.
+        && binding
+            .key_code
+            .is_none_or(|code| unsafe { CGEventSourceKeyState(HID_SYSTEM_STATE, code) });
+    held && !shortcut_heard(
+        binding,
+        HEARD_FLAGS.load(Ordering::Relaxed),
+        HEARD_KEY.load(Ordering::Relaxed),
+    )
+}
+
+fn shortcut_heard(binding: RuntimeHotkey, flags: u64, key: u64) -> bool {
+    (binding.modifiers.is_empty() || binding.required_modifiers_down(flags))
+        && binding
+            .key_code
+            .is_none_or(|code| key == u64::from(code) + 1)
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct ObservedInputEvent {
     sequence: u64,
@@ -460,6 +507,7 @@ unsafe extern "C" fn event_callback(
         }
         _ => return event,
     };
+    note_heard(input);
     // Both taps are annotated-session taps: their timestamps are nanoseconds.
     // Physical HID events used raw Mach ticks on the tested Apple Silicon system.
     // SAFETY: CoreGraphics supplied a valid event to this callback.
@@ -1039,12 +1087,17 @@ impl DictationHotkey {
                 previous_release: Some(released),
                 ..
             } if trigger_released && now.duration_since(released) < DOUBLE_TAP_WINDOW => {
+                tracing::info!("dictation locked hands-free by a double tap");
                 self.state = State::Locked;
                 None
             }
-            State::Recording { .. } if trigger_released => {
+            State::Recording { started_at, .. } if trigger_released => {
+                // Only a short tap can be the first half of a double tap. The end of a
+                // real dictation must never pair with the next press, or a quick press
+                // after a paste would lock Hello into recording.
+                let tap = now.duration_since(started_at) < DOUBLE_TAP_WINDOW;
                 self.state = State::Idle {
-                    last_release_at: self.double_tap_enabled.then_some(now),
+                    last_release_at: (self.double_tap_enabled && tap).then_some(now),
                 };
                 Some(HotkeyAction::Finish)
             }
@@ -2705,6 +2758,52 @@ mod tests {
             hotkey.process(
                 InputEvent::Flags(OPTION_KEY_MASK),
                 now + Duration::from_secs(2)
+            ),
+            Some(HotkeyAction::Finish)
+        );
+        assert!(!hotkey.is_recording());
+    }
+
+    #[test]
+    fn shortcut_counts_as_heard_only_when_the_tap_saw_it_go_down() {
+        let option = option_binding();
+        assert!(shortcut_heard(option, OPTION_KEY_MASK, 0));
+        assert!(!shortcut_heard(option, NO_FLAGS, 0));
+        let key = RuntimeHotkey {
+            modifiers: crate::app_settings::modifiers_from_flags(NO_FLAGS),
+            key_code: Some(96),
+        };
+        assert!(shortcut_heard(key, NO_FLAGS, 97));
+        assert!(!shortcut_heard(key, NO_FLAGS, 0));
+        assert!(!shortcut_heard(key, NO_FLAGS, 12));
+    }
+
+    #[test]
+    fn quick_press_after_a_real_dictation_never_locks() {
+        let now = capture_time();
+        let mut hotkey = test_hotkey(false, now);
+
+        assert_eq!(
+            hotkey.process(InputEvent::Flags(OPTION_KEY_MASK), now),
+            Some(HotkeyAction::Start)
+        );
+        let released = now + Duration::from_secs(8);
+        assert_eq!(
+            hotkey.process(InputEvent::Flags(NO_FLAGS), released),
+            Some(HotkeyAction::Finish)
+        );
+        // A quick tap right after the paste is a new short press, not a lock.
+        assert_eq!(
+            hotkey.process(
+                InputEvent::Flags(OPTION_KEY_MASK),
+                released + Duration::from_millis(90)
+            ),
+            Some(HotkeyAction::Start)
+        );
+        assert_eq!(
+            hotkey.process(
+                InputEvent::Flags(NO_FLAGS),
+                released + Duration::from_millis(170)
             ),
             Some(HotkeyAction::Finish)
         );

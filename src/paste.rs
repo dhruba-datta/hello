@@ -292,14 +292,22 @@ impl Paster {
         } else {
             paste_tail(&text)
         };
+        // The field's text before the paste, so the check can tell an ignored paste
+        // (nothing changed) from an app that shows the text a little differently.
+        let before = (!tail.is_empty())
+            .then(|| text_before_caret_for(&tail))
+            .flatten();
         complete_paste(
             || keyboard::post_command('v'),
             move || {
                 thread::spawn(move || {
                     thread::sleep(Duration::from_millis(500));
-                    let landed = tail.is_empty() || paste_landed(&tail).unwrap_or(true) || {
+                    let ignored = |before: Option<&str>| {
+                        paste_ignored(&tail, before, text_before_caret_for(&tail).as_deref())
+                    };
+                    let landed = tail.is_empty() || !ignored(before.as_deref()) || {
                         thread::sleep(Duration::from_millis(700));
-                        paste_landed(&tail).unwrap_or(true)
+                        !ignored(before.as_deref())
                     };
                     let mut restore = clipboard_restore
                         .lock()
@@ -363,9 +371,18 @@ fn letters(text: &str) -> String {
 
 /// Whether the text before the caret ends with the pasted text. `None` when the app
 /// does not expose its text, in which case the paste is taken as landed.
-fn paste_landed(tail: &str) -> Option<bool> {
-    let before = crate::accessibility::text_before_caret(tail.len() * 2 + 32)?;
-    Some(letters(&before).ends_with(tail))
+fn text_before_caret_for(tail: &str) -> Option<String> {
+    crate::accessibility::text_before_caret(tail.len() * 2 + 32)
+}
+
+/// Whether the app ignored a paste. Only a field Hello could read both before and after,
+/// whose text did not change at all, counts: apps that reformat pasted text or report it
+/// late never raise a false alarm.
+fn paste_ignored(tail: &str, before: Option<&str>, after: Option<&str>) -> bool {
+    let (Some(before), Some(after)) = (before, after) else {
+        return false;
+    };
+    after == before && !letters(after).ends_with(tail)
 }
 
 pub(crate) fn commit_prepared_paste<P, T>(
@@ -739,6 +756,28 @@ mod tests {
     use objc2_foundation::NSData;
 
     static PASTEBOARD_TEST: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn paste_counts_as_ignored_only_when_the_field_did_not_change() {
+        let tail = paste_tail("Hello there, how are you");
+        // Unchanged field: the app ignored the paste.
+        assert!(paste_ignored(&tail, Some("Dear Sam, "), Some("Dear Sam, ")));
+        // The text landed.
+        assert!(!paste_ignored(
+            &tail,
+            Some("Dear Sam, "),
+            Some("Dear Sam, Hello there, how are you")
+        ));
+        // The app changed the text its own way: not an alarm.
+        assert!(!paste_ignored(
+            &tail,
+            Some("Dear Sam, "),
+            Some("Dear Sam, **Hello** there")
+        ));
+        // Either read failed: never an alarm.
+        assert!(!paste_ignored(&tail, None, Some("Dear Sam, ")));
+        assert!(!paste_ignored(&tail, Some("Dear Sam, "), None));
+    }
 
     #[test]
     fn rejected_commit_does_not_write_paste_restore_or_send() {

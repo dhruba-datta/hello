@@ -1,9 +1,12 @@
 #!/bin/sh
 # Package Hello.app: the compiled program, Hello's Info.plist, icon, license and
 # custom-commands kit, plus the runtime frameworks (ONNX Runtime, Moonshine and
-# Sparkle) taken from an existing Hello.app.
+# Sparkle) taken from an existing Hello.app, and the AI polish helper.
 # Usage: ./package-hello.sh <output-dir>
 #   SOURCE_APP     app to take the frameworks from (default /Applications/Hello.app)
+#   POLISH_SERVER  llama.cpp server binary for AI polish, built static for arm64
+#                  (default: the copy in SOURCE_APP, else ../local/dev/llm/llama.cpp/
+#                  build-static/bin/llama-server). Without it AI polish is unavailable.
 #   SIGN_IDENTITY  code-signing identity (default "Hello Local Signing", else ad-hoc)
 set -eu
 
@@ -26,6 +29,22 @@ rm -rf "$bundle"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 /usr/bin/ditto "$frameworks_source" "$bundle/Contents/Frameworks"
 cp "$binary" "$bundle/Contents/MacOS/Hello"
+polish_server=${POLISH_SERVER:-}
+if [ -z "$polish_server" ]; then
+  for candidate in "$SOURCE_APP/Contents/MacOS/hello-polish" \
+    "$root/../local/dev/llm/llama.cpp/build-static/bin/llama-server"; do
+    if [ -x "$candidate" ]; then polish_server=$candidate; break; fi
+  done
+fi
+if [ -n "$polish_server" ]; then
+  if otool -L "$polish_server" | grep -q -e '@rpath' -e '/opt/homebrew' -e '/usr/local'; then
+    echo "$polish_server links libraries outside macOS; build it with BUILD_SHARED_LIBS=OFF" >&2
+    exit 1
+  fi
+  cp "$polish_server" "$bundle/Contents/MacOS/hello-polish"
+else
+  echo "warning: no AI polish helper found; AI polish will be unavailable" >&2
+fi
 cp "$root/app/Info.plist" "$bundle/Contents/Info.plist"
 printf 'APPL????' > "$bundle/Contents/PkgInfo"
 cp "$root/branding/AppIcon.icns" "$bundle/Contents/Resources/AppIcon.icns"
@@ -56,7 +75,8 @@ for item in \
   "$sparkle/Updater.app" \
   "$frameworks/Sparkle.framework" \
   "$frameworks/libonnxruntime.1.23.2.dylib" \
-  "$frameworks/libmoonshine.dylib"; do
+  "$frameworks/libmoonshine.dylib" \
+  "$bundle/Contents/MacOS/hello-polish"; do
   [ -e "$item" ] && codesign --force --sign "$identity" --preserve-metadata=entitlements "$item"
 done
 codesign --force --sign "$identity" --entitlements "$root/app/VoiceControl.entitlements" "$bundle"

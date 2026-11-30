@@ -81,10 +81,14 @@ mod permission_guide;
 #[cfg(target_os = "macos")]
 mod personal_commands;
 #[cfg(target_os = "macos")]
+mod polish;
+#[cfg(target_os = "macos")]
 mod recognition;
 #[cfg(target_os = "macos")]
 mod recording_environment;
 mod relaunch;
+#[cfg(target_os = "macos")]
+mod settings_search;
 #[cfg(target_os = "macos")]
 mod smart_editing;
 #[cfg(target_os = "macos")]

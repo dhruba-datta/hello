@@ -192,7 +192,7 @@ or General → About. Updates are signed (Ed25519) and verified before they inst
 | **Notetaker** | Meeting detection, calendar, speaker recognition, and all meeting notes |
 | **History** | Past dictations |
 
-Keyboard: ⌘0 opens Profile, ⌘1–⌘9 open the sidebar items in order (General to Notetaker), and ⌘, opens General.
+Keyboard: ⌘0 opens Profile, ⌘1–⌘9 open the sidebar items in order (General to Appearance), and ⌘, opens General.
 
 ## Speech models
 

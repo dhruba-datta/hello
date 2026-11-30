@@ -323,6 +323,46 @@ fn uppercase_initial(text: &str) -> String {
     output
 }
 
+/// Below this level (-60 dBFS) a whole recording is silence: no signal from the microphone.
+const SILENT_PEAK: f32 = 0.001;
+/// Shorter recordings can be quiet on purpose, so they are never called silent.
+const SILENT_MIN_DURATION_MS: u64 = 1_000;
+/// The "no sound" notice shows at most this often.
+const SILENT_NOTICE_GAP: Duration = Duration::from_secs(10 * 60);
+
+/// Whether a recording of at least a second carried no sound at all. A working
+/// microphone always picks up some room noise, so this means a muted or disconnected
+/// microphone, or one macOS doesn't let Hello hear.
+fn is_silent(samples: &[f32], duration_ms: u64) -> bool {
+    duration_ms >= SILENT_MIN_DURATION_MS && samples.iter().all(|sample| sample.abs() < SILENT_PEAK)
+}
+
+/// Tells the owner when a dictation recorded nothing, so a dead microphone isn't
+/// mistaken for Hello failing.
+pub fn warn_if_silent(clip: &DictationClip) {
+    if !is_silent(clip.samples(), clip.duration_ms()) {
+        return;
+    }
+    tracing::warn!(
+        duration_ms = clip.duration_ms(),
+        "dictation recorded no sound"
+    );
+    static LAST_NOTICE: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    let mut last = LAST_NOTICE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if last.is_some_and(|at| at.elapsed() < SILENT_NOTICE_GAP) {
+        return;
+    }
+    *last = Some(std::time::Instant::now());
+    crate::notice::show(
+        crate::desktop_ui::Glyph::Mic,
+        "Hello heard no sound",
+        "Check that your microphone is on and connected, and that Hello is allowed in \
+         System Settings \u{2192} Privacy & Security \u{2192} Microphone.",
+    );
+}
+
 pub struct DictationClip {
     samples: Vec<f32>,
 }
@@ -708,6 +748,19 @@ fn samples_for(duration: Duration, sample_rate: u32) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_second_of_true_silence_counts_as_no_sound() {
+        let rate = PARAKEET_SAMPLE_RATE as usize;
+        assert!(is_silent(&vec![0.0; rate * 2], 2_000));
+        // Room noise from a working microphone.
+        let noise: Vec<f32> = (0..rate * 2)
+            .map(|index| if index % 7 == 0 { 0.003 } else { -0.002 })
+            .collect();
+        assert!(!is_silent(&noise, 2_000));
+        // A short tap may be quiet on purpose.
+        assert!(!is_silent(&vec![0.0; rate / 2], 500));
+    }
 
     fn capture_time() -> CaptureInstant {
         CaptureInstant::from_nanos(60_000_000_000)

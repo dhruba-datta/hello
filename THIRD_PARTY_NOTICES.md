@@ -13,10 +13,11 @@ The packaged app includes these libraries, each under the MIT License:
 | Moonshine | MIT |
 | Sparkle | MIT |
 | transcribe.cpp (through the `transcribe-cpp` crate) | MIT |
+| llama.cpp server (`hello-polish`, runs the AI polish model) | MIT |
 
-## Speech models
+## Models
 
-Hello doesn't bundle speech models. They are downloaded on request, or placed by the user, and
+Hello doesn't bundle speech or AI models. They are downloaded on request, or placed by the user, and
 each keeps its own license:
 
 | Model | License |
@@ -25,3 +26,4 @@ each keeps its own license:
 | Whisper large-v3-turbo Bangla fine-tune | Apache-2.0 |
 | CAM++ speaker embedding model | Apache-2.0 |
 | Parakeet, Moonshine and the other catalog models | See each model's source page |
+| Qwen3 4B (AI polish, downloaded only when AI polish is turned on) | Apache-2.0 |

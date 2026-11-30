@@ -895,6 +895,8 @@ pub struct AppSettings {
     pub dictation_processing: DictationProcessingSettings,
     pub history_retention: crate::history::HistoryRetention,
     pub typing: crate::typing::TypingSettings,
+    /// Optional on-device AI clean-up before pasting.
+    pub polish: crate::polish::PolishSettings,
     #[serde(skip_serializing)]
     pub text_replacements: Vec<TextReplacement>,
 }
@@ -928,6 +930,7 @@ impl Default for AppSettings {
             dictation_processing: DictationProcessingSettings::default(),
             history_retention: crate::history::HistoryRetention::default(),
             typing: crate::typing::TypingSettings::default(),
+            polish: crate::polish::PolishSettings::default(),
             text_replacements: Vec::new(),
         }
     }
@@ -1168,6 +1171,7 @@ impl AppSettings {
         );
         INDICATOR_ALIGNMENT.store(self.indicator_alignment.encoded(), Ordering::Relaxed);
         SMART_EDITING.store(smart_editing_bits(self.smart_editing), Ordering::Relaxed);
+        crate::polish::apply_settings(self.polish);
         DOUBLE_TAP_LOCK.store(self.double_tap_lock, Ordering::Relaxed);
         DOUBLE_TAP_ONLY.store(
             self.double_tap_lock && self.double_tap_only && self.dictation_hotkey.key.is_some(),

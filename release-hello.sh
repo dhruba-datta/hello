@@ -47,8 +47,13 @@ mkdir -p "$staging"
 ln -s /Applications "$staging/Applications"
 hdiutil create -quiet -volname "Hello" -srcfolder "$staging" -fs HFS+ -format ULFO "$dmg"
 rm -rf "$staging"
-identity=$(codesign -dvv "$out_dir/Hello.app" 2>&1 | sed -n 's/^Authority=//p' | head -1)
-[ -n "$identity" ] && codesign --force --sign "$identity" "$dmg"
+# The disk image stays unsigned. macOS checks a signed image when a downloaded copy is
+# opened, and refuses one signed with a certificate it doesn't know, so nobody could even
+# open it. Hello.app inside is signed, and updates are checked with the Ed25519 key.
+if codesign -dv "$dmg" >/dev/null 2>&1; then
+  echo "Hello.dmg must not be code-signed" >&2
+  exit 1
+fi
 
 length=$(stat -f %z "$dmg")
 signature=$("$openssl" pkeyutl -sign -rawin -inkey "$key" -in "$dmg" | base64)

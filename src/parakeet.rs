@@ -310,6 +310,9 @@ impl DictationWorker {
         protocol: Option<Arc<DictationProtocol>>,
         context: ContextSnapshot,
     ) -> Result<DictationJobId, &'static str> {
+        if !matches!(target, TranscriptionTarget::Service) {
+            crate::dictation::warn_if_silent(&clip);
+        }
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         let job_id = DictationJobId(state.next_output_sequence()?);
         let control = Arc::new(JobControl::default());
@@ -556,9 +559,6 @@ fn process_job_text(
     processing: impl FnOnce(),
 ) -> crate::dictation_processor::Processed {
     let profiles = profiles();
-    if profiles.processes(&job.context) {
-        processing();
-    }
     // Local smart editing applies to dictation output only, never to the
     // transcription service, and runs before mode corrections.
     let to_caret = matches!(
@@ -569,6 +569,18 @@ fn process_job_text(
         crate::smart_editing::apply(&job.text, crate::app_settings::smart_editing())
     } else {
         job.text.clone()
+    };
+    // The optional AI clean-up follows smart editing, so spoken commands like "new line"
+    // are already applied, and precedes the dictionary, so snippets reach the caret as
+    // written.
+    let polishing = to_caret && crate::polish::wanted(&text);
+    if polishing || profiles.processes(&job.context) {
+        processing();
+    }
+    let text = if polishing {
+        crate::polish::polish(&text, &job.context).unwrap_or(text)
+    } else {
+        text
     };
     // The personal dictionary fixes names for every model; snippets only expand
     // in text that goes to the caret.

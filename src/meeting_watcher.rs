@@ -36,8 +36,10 @@ const WINDOW_MARGIN: f32 = 18.0;
 const NOTICE_HEIGHT: f32 = 98.0;
 /// How long a notice stays on screen.
 const NOTICE_DURATION: Duration = Duration::from_secs(8);
-/// Secure input held this long is no longer someone typing a password: say so once.
-const SECURE_INPUT_PATIENCE: Duration = Duration::from_secs(15);
+/// How long the shortcut must be held, unheard, before Hello says secure input blocks it.
+const SECURE_INPUT_HOLD: Duration = Duration::from_millis(600);
+/// The secure input notice shows at most this often.
+const SECURE_INPUT_NOTICE_GAP: Duration = Duration::from_secs(30 * 60);
 /// The pause after a dictation ends before Hello checks for stuck modifier keys.
 const STUCK_KEY_CHECK_DELAY: Duration = Duration::from_millis(400);
 
@@ -411,14 +413,15 @@ pub fn run(shutdown: &'static AtomicBool, launch: Launch) -> Result<()> {
             KeyBinding::new("cmd-,", crate::app_window::ShowGeneral, None),
             KeyBinding::new("cmd-0", crate::app_window::ShowProfile, None),
             KeyBinding::new("cmd-1", crate::app_window::ShowGeneral, None),
+            // ⌘1–⌘9 follow the sidebar from the top.
             KeyBinding::new("cmd-2", crate::app_window::ShowSettings, None),
-            KeyBinding::new("cmd-3", crate::app_window::ShowTyping, None),
-            KeyBinding::new("cmd-4", crate::app_window::ShowAppearance, None),
-            KeyBinding::new("cmd-5", crate::app_window::ShowSounds, None),
-            KeyBinding::new("cmd-6", crate::app_window::ShowModes, None),
-            KeyBinding::new("cmd-7", crate::app_window::ShowCommands, None),
-            KeyBinding::new("cmd-8", crate::app_window::ShowDictionary, None),
-            KeyBinding::new("cmd-9", crate::app_window::ShowNotetaker, None),
+            KeyBinding::new("cmd-3", crate::app_window::ShowDictionary, None),
+            KeyBinding::new("cmd-4", crate::app_window::ShowModes, None),
+            KeyBinding::new("cmd-5", crate::app_window::ShowCommands, None),
+            KeyBinding::new("cmd-6", crate::app_window::ShowTyping, None),
+            KeyBinding::new("cmd-7", crate::app_window::ShowNotetaker, None),
+            KeyBinding::new("cmd-8", crate::app_window::ShowHistory, None),
+            KeyBinding::new("cmd-9", crate::app_window::ShowAppearance, None),
         ]);
         cx.bind_keys(crate::text_input::key_bindings());
         cx.on_action(move |_: &crate::app_window::CloseWindow, cx| {
@@ -499,18 +502,18 @@ pub fn run(shutdown: &'static AtomicBool, launch: Launch) -> Result<()> {
                     MenuItem::action("Profile", crate::app_window::ShowProfile),
                     MenuItem::separator(),
                     MenuItem::action("General", crate::app_window::ShowGeneral),
+                    MenuItem::separator(),
                     MenuItem::action("Dictation", crate::app_window::ShowSettings),
-                    MenuItem::action("Typing", crate::app_window::ShowTyping),
-                    MenuItem::separator(),
-                    MenuItem::action("Appearance", crate::app_window::ShowAppearance),
-                    MenuItem::action("Sounds", crate::app_window::ShowSounds),
-                    MenuItem::separator(),
+                    MenuItem::action("Dictionary", crate::app_window::ShowDictionary),
                     MenuItem::action("Modes", crate::app_window::ShowModes),
                     MenuItem::action("Commands", crate::app_window::ShowCommands),
-                    MenuItem::action("Dictionary", crate::app_window::ShowDictionary),
+                    MenuItem::action("Typing", crate::app_window::ShowTyping),
                     MenuItem::separator(),
                     MenuItem::action("Notetaker", crate::app_window::ShowNotetaker),
                     MenuItem::action("History", crate::app_window::ShowHistory),
+                    MenuItem::separator(),
+                    MenuItem::action("Appearance", crate::app_window::ShowAppearance),
+                    MenuItem::action("Sounds", crate::app_window::ShowSounds),
                 ],
             },
             Menu {
@@ -727,8 +730,7 @@ async fn drive_ui(
 ) {
     let mut offer_window: Option<WindowHandle<MeetingOffer>> = None;
     let mut notice_window: Option<(WindowHandle<NoticeWindow>, Instant)> = None;
-    let mut secure_input_since: Option<Instant> = None;
-    let mut secure_input_reported = false;
+    let mut secure_input = SecureInputWatch::default();
     let mut secure_input_check_at = Instant::now();
     let mut stuck_key_check_at: Option<Instant> = None;
     let mut typing_overlay: Option<crate::typing_overlay::TypingOverlay> = None;
@@ -811,21 +813,21 @@ async fn drive_ui(
         }
         // Only the real app watches secure input; previews have no status item.
         if ui.status_actions.is_some() && Instant::now() >= secure_input_check_at {
-            secure_input_check_at = Instant::now() + Duration::from_secs(1);
-            if crate::suppression::secure_input_enabled() {
-                let since = *secure_input_since.get_or_insert_with(Instant::now);
-                if !secure_input_reported && since.elapsed() >= SECURE_INPUT_PATIENCE {
-                    secure_input_reported = true;
-                    crate::notice::show(
-                        crate::desktop_ui::Glyph::Keyboard,
-                        "Hello can't hear its shortcut",
-                        "A password field or secure keyboard entry is active in another app. \
-                         Hello's shortcut works again when that app lets go of the keyboard.",
-                    );
-                }
-            } else {
-                secure_input_since = None;
-                secure_input_reported = false;
+            let now = Instant::now();
+            secure_input_check_at = now + Duration::from_millis(250);
+            // Only a press Hello really missed counts. Secure input alone is normal: every
+            // password field, the lock screen and some terminals turn it on.
+            let blocked = crate::suppression::secure_input_enabled()
+                && crate::suppression::shortcut_held_but_unheard(
+                    crate::app_settings::runtime_hotkeys().dictation,
+                );
+            if secure_input.observe(now, blocked) {
+                crate::notice::show(
+                    crate::desktop_ui::Glyph::Keyboard,
+                    "Hello can't hear its shortcut",
+                    "A password field or secure keyboard entry in another app is blocking it. \
+                     The shortcut works again when that app lets go of the keyboard.",
+                );
             }
         }
         if let Some(dictation_indicator) = &mut dictation_indicator {
@@ -1457,6 +1459,32 @@ fn explains_background_on_quit(icons_hidden: bool, status_item_installed: bool) 
     icons_hidden && status_item_installed
 }
 
+/// Decides when to say that secure input blocked the shortcut: after the shortcut was
+/// held unheard for a moment, and not again for a while.
+#[derive(Default)]
+struct SecureInputWatch {
+    unheard_since: Option<Instant>,
+    last_notice: Option<Instant>,
+}
+
+impl SecureInputWatch {
+    fn observe(&mut self, now: Instant, blocked: bool) -> bool {
+        if !blocked {
+            self.unheard_since = None;
+            return false;
+        }
+        let since = *self.unheard_since.get_or_insert(now);
+        let recently_told = self
+            .last_notice
+            .is_some_and(|at| now.duration_since(at) < SECURE_INPUT_NOTICE_GAP);
+        if now.duration_since(since) < SECURE_INPUT_HOLD || recently_told {
+            return false;
+        }
+        self.last_notice = Some(now);
+        true
+    }
+}
+
 fn close_window<T: Render + 'static>(window: Option<WindowHandle<T>>, cx: &mut App) {
     if let Some(window) = window {
         window
@@ -1626,6 +1654,27 @@ pub fn probe() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn secure_input_notice_needs_a_missed_hold_and_waits_between_notices() {
+        let start = Instant::now();
+        let mut watch = SecureInputWatch::default();
+        // Secure input with no missed press never shows anything.
+        assert!(!watch.observe(start, false));
+        // A missed press shows once it has lasted a moment.
+        assert!(!watch.observe(start, true));
+        assert!(!watch.observe(start + Duration::from_millis(300), true));
+        assert!(watch.observe(start + SECURE_INPUT_HOLD, true));
+        // Pressing again soon after says nothing more.
+        assert!(!watch.observe(start + Duration::from_secs(5), false));
+        assert!(!watch.observe(start + Duration::from_secs(6), true));
+        assert!(!watch.observe(start + Duration::from_secs(8), true));
+        // Much later, a new missed press is reported again.
+        assert!(!watch.observe(start + Duration::from_secs(9), false));
+        let later = start + SECURE_INPUT_NOTICE_GAP + Duration::from_secs(10);
+        assert!(!watch.observe(later, true));
+        assert!(watch.observe(later + SECURE_INPUT_HOLD, true));
+    }
+
     use super::*;
 
     #[test]

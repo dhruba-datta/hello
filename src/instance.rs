@@ -38,5 +38,10 @@ mod tests {
         assert!(acquire(&name).is_err());
         drop(first);
         assert!(acquire(&name).is_ok());
+        // The lock lives in the real data folder; leave nothing behind there.
+        let path = crate::app_paths::support_dir()
+            .unwrap()
+            .join(format!("{name}.lock"));
+        let _ = fs::remove_file(path);
     }
 }

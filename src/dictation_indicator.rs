@@ -105,6 +105,10 @@ pub struct DictationIndicatorSender(Sender<DictationIndicatorEvent>);
 
 impl DictationIndicatorSender {
     pub fn send(&self, event: DictationIndicatorEvent) {
+        if matches!(event, DictationIndicatorEvent::Started) {
+            // Load the AI polish model while the person speaks.
+            crate::polish::prewarm();
+        }
         let _ = self.0.send(event);
     }
 

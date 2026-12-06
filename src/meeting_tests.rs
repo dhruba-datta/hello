@@ -568,12 +568,19 @@ fn drops_echoed_lines_whose_spelling_drifted() {
 
 #[test]
 fn levels_quiet_speech_but_not_silence() {
-    let quiet: Vec<f32> = (0..1_600).map(|index| (index as f32 * 0.05).sin() * 0.0125).collect();
+    let quiet: Vec<f32> = (0..1_600)
+        .map(|index| (index as f32 * 0.05).sin() * 0.0125)
+        .collect();
     let leveled = level_chunk(&quiet);
-    let peak = leveled.iter().fold(0.0_f32, |peak, sample| peak.max(sample.abs()));
+    let peak = leveled
+        .iter()
+        .fold(0.0_f32, |peak, sample| peak.max(sample.abs()));
     assert!((0.45..=0.5).contains(&peak), "{peak}");
     let silence = vec![0.0005_f32; 1_600];
-    assert!(matches!(level_chunk(&silence), std::borrow::Cow::Borrowed(_)));
+    assert!(matches!(
+        level_chunk(&silence),
+        std::borrow::Cow::Borrowed(_)
+    ));
 }
 
 /// Transcribes a recorded meeting again with the current settings and rewrites its
@@ -582,9 +589,14 @@ fn levels_quiet_speech_but_not_silence() {
 #[ignore = "requires HELLO_RETRANSCRIBE_MEETING and the installed models"]
 fn retranscribes_a_recorded_meeting() {
     let directory = PathBuf::from(std::env::var("HELLO_RETRANSCRIBE_MEETING").unwrap());
-    crate::app_settings::AppSettings::load().unwrap().apply_runtime();
+    crate::app_settings::AppSettings::load()
+        .unwrap()
+        .apply_runtime();
     let manifest = read_manifest(&directory).unwrap();
     let (_, selection) = crate::app_settings::transcription_selection();
     transcribe(&directory, &manifest, &selection).unwrap();
-    println!("{}", fs::read_to_string(directory.join("transcript.md")).unwrap());
+    println!(
+        "{}",
+        fs::read_to_string(directory.join("transcript.md")).unwrap()
+    );
 }

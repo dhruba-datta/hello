@@ -1074,7 +1074,9 @@ fn level_chunk(chunk: &[f32]) -> std::borrow::Cow<'_, [f32]> {
     const TARGET_PEAK: f32 = 0.5;
     const QUIETEST_VOICE_PEAK: f32 = 0.004; // -48 dBFS
     const MAX_GAIN: f32 = 40.0; // 32 dB
-    let peak = chunk.iter().fold(0.0_f32, |peak, sample| peak.max(sample.abs()));
+    let peak = chunk
+        .iter()
+        .fold(0.0_f32, |peak, sample| peak.max(sample.abs()));
     if peak >= TARGET_PEAK || peak < QUIETEST_VOICE_PEAK {
         return std::borrow::Cow::Borrowed(chunk);
     }
@@ -1083,7 +1085,11 @@ fn level_chunk(chunk: &[f32]) -> std::borrow::Cow<'_, [f32]> {
 }
 
 fn heard_nothing(result: &crate::transcription::Transcript) -> bool {
-    result.segments.iter().all(|segment| segment.text.trim().is_empty()) && result.text.trim().is_empty()
+    result
+        .segments
+        .iter()
+        .all(|segment| segment.text.trim().is_empty())
+        && result.text.trim().is_empty()
 }
 
 /// Removes a finished meeting's audio tracks, keeping its transcript and notes.
@@ -1254,9 +1260,9 @@ fn drop_echo(transcript: &mut Vec<TranscriptEntry>) -> usize {
         let heard_on_call = words
             .iter()
             .filter(|word| {
-                nearby
-                    .iter()
-                    .any(|(_, _, said)| said.contains(*word) || said.iter().any(|said| sounds_alike(word, said)))
+                nearby.iter().any(|(_, _, said)| {
+                    said.contains(*word) || said.iter().any(|said| sounds_alike(word, said))
+                })
             })
             .count();
         // Keep the line unless at least 70% of it was said on the call.
@@ -1310,12 +1316,18 @@ fn transcribe_track(
         // detector can be wrong, and the English model returns nothing for Bangla speech.
         if heard_nothing(&result) && has_speech_energy(chunk) {
             let retry = match second {
-                Some(second) if !use_second => Some(second.model.transcribe_segments(chunk.to_vec())?),
+                Some(second) if !use_second => {
+                    Some(second.model.transcribe_segments(chunk.to_vec())?)
+                }
                 Some(_) => Some(model.transcribe_segments(chunk.to_vec())?),
                 None => None,
             };
             if let Some(retry) = retry.filter(|retry| !heard_nothing(retry)) {
-                tracing::info!(chunk_index, ?source, "meeting chunk heard by the other language model");
+                tracing::info!(
+                    chunk_index,
+                    ?source,
+                    "meeting chunk heard by the other language model"
+                );
                 result = retry;
             }
         }

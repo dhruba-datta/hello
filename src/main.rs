@@ -465,7 +465,10 @@ fn main() -> Result<()> {
                 );
             }
             if matches!(target, AppPreviewTarget::MeetingOffer) {
-                return meeting_watcher::run(&SHUTDOWN, meeting_watcher::Launch::MeetingOfferPreview);
+                return meeting_watcher::run(
+                    &SHUTDOWN,
+                    meeting_watcher::Launch::MeetingOfferPreview,
+                );
             }
             if !transcription_models::LANGUAGES
                 .iter()

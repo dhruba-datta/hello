@@ -558,7 +558,12 @@ mod tests {
         );
         assert_eq!(call_title("Zoom Meeting", &[], "zoom.us"), None);
         assert_eq!(
-            call_title("\u{200e}S Mama - WhatsApp voice call", &[], "\u{200e}WhatsApp").as_deref(),
+            call_title(
+                "\u{200e}S Mama - WhatsApp voice call",
+                &[],
+                "\u{200e}WhatsApp"
+            )
+            .as_deref(),
             Some("S Mama")
         );
     }

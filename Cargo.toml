@@ -16,9 +16,6 @@ harness = false
 [build-dependencies]
 cc = "1"
 
-[features]
-onnx-benchmark = ["dep:transcribe-rs"]
-
 [profile.moonshine-lab]
 inherits = "release"
 debug-assertions = true
@@ -44,7 +41,6 @@ sha2 = "0.11.0"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 transcribe-cpp = "=0.2.4"
-transcribe-rs = { git = "https://github.com/cjpais/transcribe-rs", rev = "e37c66b6df43af51fde8dec34f98a07aaf09564c", features = ["onnx"], optional = true }
 unicode-segmentation = "1.13.3"
 url = "2.5.8"
 

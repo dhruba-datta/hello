@@ -292,7 +292,6 @@ enum Command {
 #[cfg(target_os = "macos")]
 #[derive(Clone, Copy, ValueEnum)]
 enum TranscriptionBenchmarkBackend {
-    Onnx,
     TranscribeCpp,
 }
 
@@ -693,7 +692,6 @@ fn main() -> Result<()> {
             runs,
         } => {
             let backend = match backend {
-                TranscriptionBenchmarkBackend::Onnx => transcription_benchmark::Backend::Onnx,
                 TranscriptionBenchmarkBackend::TranscribeCpp => {
                     transcription_benchmark::Backend::TranscribeCpp {
                         model: match model {

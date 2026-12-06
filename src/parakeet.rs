@@ -874,9 +874,6 @@ pub(crate) fn prioritize_inference_thread() {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
-pub(crate) fn prioritize_inference_thread() {}
-
 fn queue_error(error: TrySendError<impl Sized>) -> &'static str {
     match error {
         TrySendError::Full(_) => "dictation queue is full",

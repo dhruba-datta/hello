@@ -13,20 +13,16 @@ use crate::dictation::{pad_for_parakeet, resample_for_parakeet};
 use crate::parakeet::Parakeet;
 
 pub enum Backend {
-    Onnx,
     TranscribeCpp { model: PathBuf },
 }
 
 enum LoadedBackend {
     TranscribeCpp(Parakeet),
-    #[cfg(feature = "onnx-benchmark")]
-    Onnx(transcribe_rs::onnx::parakeet::ParakeetModel),
 }
 
 impl LoadedBackend {
     fn load(backend: Backend) -> Result<Self> {
         match backend {
-            Backend::Onnx => load_onnx(),
             Backend::TranscribeCpp { model } => {
                 Ok(Self::TranscribeCpp(Parakeet::load_for_benchmark(&model)?))
             }
@@ -36,54 +32,14 @@ impl LoadedBackend {
     fn name(&self) -> &str {
         match self {
             Self::TranscribeCpp(model) => model.name(),
-            #[cfg(feature = "onnx-benchmark")]
-            Self::Onnx(_) => "transcribe-rs-onnx-int8",
         }
     }
 
     fn transcribe(&mut self, samples: &[f32]) -> Result<String> {
         match self {
             Self::TranscribeCpp(model) => model.transcribe(samples),
-            #[cfg(feature = "onnx-benchmark")]
-            Self::Onnx(model) => {
-                use transcribe_rs::onnx::parakeet::{ParakeetParams, TimestampGranularity};
-
-                model
-                    .transcribe_with(
-                        samples,
-                        &ParakeetParams {
-                            timestamp_granularity: Some(TimestampGranularity::Segment),
-                            ..Default::default()
-                        },
-                    )
-                    .map(|result| result.text)
-                    .map_err(Into::into)
-            }
         }
     }
-}
-
-#[cfg(feature = "onnx-benchmark")]
-fn load_onnx() -> Result<LoadedBackend> {
-    use transcribe_rs::onnx::Quantization;
-    use transcribe_rs::onnx::parakeet::ParakeetModel;
-
-    let model_path = dirs::data_dir()
-        .ok_or_else(|| color_eyre::eyre::eyre!("application support directory is unavailable"))?
-        .join("voice-control/models/parakeet-tdt-0.6b-v2-int8");
-    Ok(LoadedBackend::Onnx(
-        ParakeetModel::load(&model_path, &Quantization::Int8).wrap_err_with(|| {
-            format!(
-                "could not load ONNX Parakeet v2 from {}",
-                model_path.display()
-            )
-        })?,
-    ))
-}
-
-#[cfg(not(feature = "onnx-benchmark"))]
-fn load_onnx() -> Result<LoadedBackend> {
-    Err(eyre!("the ONNX backend requires --features onnx-benchmark"))
 }
 
 #[derive(Deserialize)]

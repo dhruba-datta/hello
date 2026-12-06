@@ -144,11 +144,6 @@ impl ContextSnapshot {
         capture_macos()
     }
 
-    #[cfg(not(target_os = "macos"))]
-    pub fn capture() -> Result<Self> {
-        Ok(Self::default())
-    }
-
     pub fn browser_host(&self) -> Option<&str> {
         self.browser_url.as_ref().and_then(Url::host_str)
     }

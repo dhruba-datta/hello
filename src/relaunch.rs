@@ -75,11 +75,6 @@ fn boot_time_ms() -> Option<u64> {
         .then(|| boot.tv_sec as u64 * 1_000 + boot.tv_usec as u64 / 1_000)
 }
 
-#[cfg(not(target_os = "macos"))]
-fn boot_time_ms() -> Option<u64> {
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

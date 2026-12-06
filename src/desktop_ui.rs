@@ -49,11 +49,6 @@ fn system_accent() -> Option<u32> {
     )
 }
 
-#[cfg(not(target_os = "macos"))]
-fn system_accent() -> Option<u32> {
-    None
-}
-
 /// Mixes two 0xRRGGBB colours: `amount` 0 is `from`, 1 is `to`.
 fn mix_hex(from: u32, to: u32, amount: f32) -> u32 {
     let channel = |shift: u32| {

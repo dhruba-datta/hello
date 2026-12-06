@@ -211,8 +211,23 @@
     $("#style-desc").textContent = tab.dataset.desc;
     $("#style-default").hidden = key !== "wave";
     setLineRunning(key === "line" && lineVisible && !reduceMotion);
+    tab.scrollIntoView({ block: "nearest", inline: "nearest", behavior: reduceMotion ? "auto" : "smooth" });
   };
   bindTabs(specTabs, selectStyle);
+
+  // The style strip scrolls sideways; fade an edge only while there is more to see on that side.
+  const strip = $(".spec-strip");
+  const stripTabs = $(".spec-tabs");
+  if (strip && stripTabs) {
+    const updateStrip = () => {
+      const max = stripTabs.scrollWidth - stripTabs.clientWidth;
+      strip.classList.toggle("more-left", stripTabs.scrollLeft > 2);
+      strip.classList.toggle("more-right", stripTabs.scrollLeft < max - 2);
+    };
+    stripTabs.addEventListener("scroll", updateStrip, { passive: true });
+    window.addEventListener("resize", updateStrip);
+    updateStrip();
+  }
 
   // Position: top or bottom, and left, center or right. The buttons and the six spots on the screen stay in step.
   const verticalButtons = $$(".pos-btn[data-vpos]");

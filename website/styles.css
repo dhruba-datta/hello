@@ -304,10 +304,12 @@ h3 { font-family: var(--font-display); font-weight: 700; letter-spacing: -0.015e
 .shot figcaption { margin-top: 16px; text-align: center; color: var(--grey); font-size: 15px; }
 
 /* Indicator picker card */
-.picker { padding: 30px; border-radius: var(--radius); background: var(--paper); border: 1px solid var(--rule); box-shadow: 0 30px 60px -40px rgba(18, 18, 16, .3); }
-.try { display: flex; align-items: center; justify-content: space-between; gap: 20px; flex-wrap: wrap; margin-top: 18px; padding: 18px 22px; border-radius: 18px; background: var(--paper-2); }
+.picker { padding: 28px; border-radius: var(--radius); background: var(--paper); border: 1px solid var(--rule); box-shadow: 0 30px 60px -40px rgba(18, 18, 16, .3); }
+.try { display: flex; align-items: center; justify-content: space-between; gap: 16px 28px; flex-wrap: wrap; margin-top: 24px; padding: 20px 22px 20px 24px; border-radius: 18px; background: var(--paper-2); }
+.try > div { flex: 1 1 340px; min-width: 0; }
+.try-btn { flex: none; }
 .try h3 { font-size: 17px; }
-.try p { font-size: 14.5px; color: var(--grey); margin-top: 2px; max-width: 520px; }
+.try p { font-size: 14.5px; color: var(--grey); margin-top: 4px; }
 .try-btn {
   display: inline-flex; align-items: center; gap: 14px; min-height: 52px; padding: 0 10px 0 20px;
   border-radius: 999px; border: 1px solid var(--rule-2); background: var(--paper); font-weight: 600; font-size: 14.5px;
@@ -498,11 +500,20 @@ h3 { font-family: var(--font-display); font-weight: 700; letter-spacing: -0.015e
 /* Indicator picker: 17 styles, and where the indicator sits on the screen.
    Specimens animate only while the picker is on screen (.is-live), and not at all
    when reduced motion is on (see the reduced-motion rule above). */
-.spec-wrap { margin-top: 22px; }
+/* The 17 styles sit in one row that scrolls sideways; the edges fade while there is more to see. */
+.spec-strip { position: relative; border-radius: 14px; background: var(--bg); border: 1px solid var(--line); overflow: hidden; }
 .spec-tabs {
-  display: flex; flex-wrap: wrap; gap: 6px; padding: 6px;
-  border-radius: 14px; background: var(--bg); border: 1px solid var(--line);
+  display: flex; flex-wrap: nowrap; gap: 6px; padding: 6px; overflow-x: auto; overscroll-behavior-x: contain;
+  scroll-snap-type: x proximity; scroll-padding: 0 40px; scrollbar-width: none;
 }
+.spec-tabs::-webkit-scrollbar { display: none; }
+.spec-tabs button { flex: none; scroll-snap-align: start; }
+.spec-strip::before, .spec-strip::after {
+  content: ""; position: absolute; z-index: 1; top: 0; bottom: 0; width: 48px; pointer-events: none; opacity: 0; transition: opacity .2s;
+}
+.spec-strip::before { left: 0; background: linear-gradient(90deg, var(--bg) 20%, transparent); }
+.spec-strip::after { right: 0; background: linear-gradient(270deg, var(--bg) 20%, transparent); }
+.spec-strip.more-left::before, .spec-strip.more-right::after { opacity: 1; }
 .spec-tabs button {
   min-width: 44px; min-height: 44px; padding: 0 14px; border: 0; border-radius: 999px;
   background: transparent; color: var(--muted); font-size: 15px; font-weight: 500;
@@ -511,7 +522,14 @@ h3 { font-family: var(--font-display); font-weight: 700; letter-spacing: -0.015e
 .spec-tabs button:hover { color: var(--text); }
 .spec-tabs button[aria-selected="true"] { background: var(--surface-2); color: var(--text); box-shadow: inset 0 0 0 1px var(--line-2); font-weight: 600; }
 
-.spec-body { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; align-items: start; margin-top: 22px; }
+.spec-body {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: 32px; row-gap: 12px; margin-top: 28px;
+  grid-template-areas: "controls screen" "note foot";
+}
+.spec-controls { grid-area: controls; }
+.spec-body .pos-note { grid-area: note; margin: 0; }
+.spec-body .screen { grid-area: screen; }
+.spec-body .spec-foot { grid-area: foot; margin: 0; }
 .spec-desc { min-height: 52px; }
 .spec-desc h4 { font-size: 18px; font-weight: 650; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .spec-desc p { color: var(--muted); font-size: 15.5px; margin-top: 4px; }
@@ -531,12 +549,12 @@ h3 { font-family: var(--font-display); font-weight: 700; letter-spacing: -0.015e
 }
 .pos-btn:hover { color: var(--text); }
 .pos-btn[aria-pressed="true"] { background: var(--surface-2); color: var(--text); font-weight: 600; box-shadow: inset 0 0 0 1px var(--line-2); }
-.pos-note { font-size: 14.5px; color: var(--dim); margin-top: 12px; }
+.pos-note { font-size: 14.5px; color: var(--dim); }
 
 /* The mini screen. --x and --y place the indicator; the spots move them. */
 .screen {
-  --x: 50%; --y: 140px;
-  position: relative; height: 200px; border-radius: 14px; overflow: hidden;
+  --x: 50%; --y: calc(100% - 60px);
+  position: relative; height: 100%; min-height: 200px; border-radius: 14px; overflow: hidden;
   border: 1px solid var(--line-2);
   background: linear-gradient(160deg, #1f2b47 0%, #2b1f3a 55%, #3d2131 100%);
 }
@@ -563,7 +581,7 @@ h3 { font-family: var(--font-display); font-weight: 700; letter-spacing: -0.015e
 .spot[data-x="center"] { --sx: 50%; }
 .spot[data-x="right"] { --sx: 83.33%; }
 .spot[data-y="top"] { --sy: 58px; }
-.spot[data-y="bottom"] { --sy: 140px; }
+.spot[data-y="bottom"] { --sy: calc(100% - 60px); }
 .spot::after {
   content: ""; position: absolute; left: 50%; top: 50%; width: 8px; height: 8px; margin: -4px 0 0 -4px;
   border-radius: 50%; background: rgba(255, 255, 255, .35); transition: background .2s, transform .2s;
@@ -730,7 +748,7 @@ h3 { font-family: var(--font-display); font-weight: 700; letter-spacing: -0.015e
   animation: aurora 2.6s ease-in-out infinite alternate;
 }
 @keyframes aurora { from { transform: translateX(-6px) scaleX(.96); } to { transform: translateX(6px) scaleX(1.04); } }
-.spec-foot { margin-top: 18px; font-size: 14.5px; color: var(--dim); }
+.spec-foot { font-size: 14.5px; color: var(--dim); }
 
 .bars14 { display: flex; align-items: flex-end; gap: 5px; height: 70px; margin-top: 22px; }
 .bars14 i { flex: 1; height: var(--h); border-radius: 4px 4px 2px 2px; background: linear-gradient(180deg, var(--pink), rgba(255, 79, 123, .25)); }
@@ -835,7 +853,8 @@ h3 { font-family: var(--font-display); font-weight: 700; letter-spacing: -0.015e
   .steps { grid-template-columns: 1fr; }
   .step { min-height: 0; }
   .hero-demo { position: relative; left: auto; bottom: auto; width: min(460px, 100%); margin: -60px auto 0; }
-  .spec-body { grid-template-columns: 1fr; }
+  .spec-body { grid-template-columns: minmax(0, 1fr); grid-template-areas: "controls" "note" "screen" "foot"; }
+  .spec-body .screen { height: 220px; margin-top: 12px; }
   .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .stats div:nth-child(3) { border-left: 0; }
   .stats div { padding-bottom: 24px; }

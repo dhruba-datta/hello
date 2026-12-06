@@ -514,7 +514,7 @@ mod tests {
             timestamp_ms: 42,
             phase: TranscriptPhase::Completed,
             latency_ms: 73,
-            text: "Open Zed".into(),
+            text: "Open Xcode".into(),
         };
 
         let json = serde_json::to_string(&event).unwrap();
@@ -527,7 +527,7 @@ mod tests {
                 phase: TranscriptPhase::Completed,
                 latency_ms: 73,
                 ref text,
-            } if text == "Open Zed"
+            } if text == "Open Xcode"
         ));
     }
 
@@ -590,7 +590,7 @@ mod tests {
         fs::write(
             &path,
             concat!(
-                "{\"kind\":\"context\",\"timestamp_ms\":1,\"application\":\"Zed\",\"browser_url\":null}\n",
+                "{\"kind\":\"context\",\"timestamp_ms\":1,\"application\":\"Xcode\",\"browser_url\":null}\n",
                 "{\"kind\":\"state\",\"timestamp_ms\":2,\"state\":\"listening\",\"device\":\"Test\"}"
             ),
         )
@@ -600,7 +600,7 @@ mod tests {
         assert_eq!(reader.events().len(), 1);
         assert_eq!(
             reader.current_context().cloned(),
-            Some((Some("Zed".into()), None))
+            Some((Some("Xcode".into()), None))
         );
 
         let mut file = OpenOptions::new().append(true).open(&path).unwrap();

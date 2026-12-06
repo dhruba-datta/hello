@@ -992,3 +992,14 @@ main:focus { outline: none; }
   .btn-large { font-size: 16px; }
   .spec-tabs button { font-size: 13px; padding: 0 10px; }
 }
+
+/* Tour: app screenshots */
+.shots { display: flex; flex-direction: column; align-items: center; gap: 22px; }
+.shots-tabs { justify-content: center; }
+.shot { width: 100%; max-width: 1040px; margin: 0; }
+.shot img {
+  display: block; width: 100%; height: auto; border-radius: 14px;
+  border: 1px solid var(--line-2); box-shadow: 0 30px 80px rgba(0, 0, 0, .35);
+  transition: opacity .2s;
+}
+.shot figcaption { margin-top: 14px; text-align: center; color: var(--muted); font-size: 15px; }

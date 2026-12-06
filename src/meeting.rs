@@ -188,7 +188,17 @@ impl ActiveMeeting {
 }
 
 pub fn root() -> Result<PathBuf> {
+    if let Some(root) = PREVIEW_ROOT.get() {
+        return Ok(root.clone());
+    }
     Ok(crate::app_paths::support_dir()?.join("meetings"))
+}
+
+static PREVIEW_ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Points the Notetaker at sample meetings, for UI previews only.
+pub fn use_preview_root(root: PathBuf) {
+    let _ = PREVIEW_ROOT.set(root);
 }
 
 /// What the meeting detector already knows about the call being recorded.
@@ -292,7 +302,7 @@ pub fn record(
     let mut manifest = MeetingManifest {
         schema_version: 1,
         id,
-        title: title.unwrap_or_else(|| "Untitled meeting".into()),
+        title: title.unwrap_or_else(|| UNTITLED.into()),
         status: MeetingStatus::Starting,
         created_at_ms,
         ended_at_ms: None,
@@ -882,6 +892,10 @@ fn transcribe(
         &mut transcript,
     )?;
     transcript.sort_by_key(|entry| entry.start_ms);
+    let echoes = drop_echo(&mut transcript);
+    if echoes > 0 {
+        tracing::info!(echoes, "dropped microphone lines that repeated the call");
+    }
     let system_offset_ms = (manifest.system.first_arrival_us.unwrap_or(origin) - origin) / 1_000;
     let speakers = identify_speakers(
         &directory.join(&manifest.system.file),
@@ -1108,6 +1122,106 @@ pub fn trash(id: &str) -> Result<()> {
     } else {
         Err(eyre!("could not move the meeting to the Trash"))
     }
+}
+
+/// Gives a finished meeting a new title (for example the one its summary suggests).
+pub fn rename(id: &str, title: &str) -> Result<()> {
+    let title = title.trim();
+    if title.is_empty() {
+        return Ok(());
+    }
+    let directory = root()?.join(id);
+    let mut manifest = read_manifest(&directory)?;
+    manifest.title = title.to_string();
+    write_manifest(&directory, &manifest)
+}
+
+/// The title a meeting gets when nothing better is known.
+pub const UNTITLED: &str = "Untitled meeting";
+
+/// Whether a title is one Hello made up ("Meeting", "Zoom meeting", "FaceTime call"), not
+/// one from the calendar or the owner, so the summary's title may replace it.
+pub fn has_default_title(title: &str) -> bool {
+    let title = title.trim();
+    if title.is_empty() || title == UNTITLED {
+        return true;
+    }
+    use crate::meeting_detection::MeetingSource::*;
+    [
+        Manual,
+        GoogleMeet,
+        Zoom,
+        Teams,
+        SlackHuddle,
+        FaceTime,
+        WhatsApp,
+        Discord,
+        Webex,
+        Skype,
+        Telegram,
+        Signal,
+        BrowserCall,
+    ]
+    .iter()
+    .map(|source| source.label())
+    .any(|label| {
+        title == label
+            || title
+                .strip_prefix(label)
+                .is_some_and(|rest| matches!(rest, " meeting" | " call"))
+    })
+}
+
+/// Words of a transcript line, for comparing what two tracks heard.
+fn heard_words(text: &str) -> Vec<String> {
+    text.split(|c: char| !crate::corrections::is_word_char(c))
+        .filter(|word| !word.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+
+/// Drops microphone lines that are only the call coming out of the speakers: the
+/// microphone hears them again, so without this every sentence shows twice. A line counts
+/// as an echo when it overlaps call audio in time and most of its words were said there.
+fn drop_echo(transcript: &mut Vec<TranscriptEntry>) -> usize {
+    const SLACK_MS: u64 = 2_000;
+    let system: Vec<(u64, u64, std::collections::HashSet<String>)> = transcript
+        .iter()
+        .filter(|entry| entry.source == MeetingSource::System)
+        .map(|entry| {
+            (
+                entry.start_ms,
+                entry.end_ms,
+                heard_words(&entry.text).into_iter().collect(),
+            )
+        })
+        .collect();
+    if system.is_empty() {
+        return 0;
+    }
+    let before = transcript.len();
+    transcript.retain(|entry| {
+        if entry.source != MeetingSource::Microphone {
+            return true;
+        }
+        let words = heard_words(&entry.text);
+        if words.len() < 3 {
+            return true;
+        }
+        let nearby: Vec<_> = system
+            .iter()
+            .filter(|(start, end, _)| {
+                *start < entry.end_ms + SLACK_MS && entry.start_ms < end + SLACK_MS
+            })
+            .collect();
+        let heard_on_call = words
+            .iter()
+            .filter(|word| nearby.iter().any(|(_, _, said)| said.contains(*word)))
+            .count();
+        // Keep the line unless at least 70% of it was said on the call.
+        heard_on_call * 10 < words.len() * 7
+    });
+    before - transcript.len()
 }
 
 pub fn read_notes(id: &str) -> String {

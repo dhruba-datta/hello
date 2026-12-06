@@ -473,3 +473,62 @@ fn a_refused_capture_gets_a_plain_explanation() {
     assert!(described.ends_with("(could not enumerate screen content: declined)"));
     assert_eq!(describe_failure("disk full"), "disk full");
 }
+
+#[test]
+fn microphone_lines_that_repeat_the_call_are_dropped() {
+    let entry = |source, start_ms, end_ms, text: &str| TranscriptEntry {
+        source,
+        start_ms,
+        end_ms,
+        text: text.into(),
+        speaker: None,
+    };
+    let mut transcript = vec![
+        entry(
+            MeetingSource::System,
+            5_120,
+            29_840,
+            "Good morning everyone, this is the weekly launch meeting. Rena will fix the bug by Thursday.",
+        ),
+        entry(
+            MeetingSource::Microphone,
+            5_134,
+            29_854,
+            "Good morning everyone. This is the weekly launch meeting. Rena will fix the bug by Thursday.",
+        ),
+        // The owner's own words, said while the call was quiet.
+        entry(
+            MeetingSource::Microphone,
+            31_000,
+            34_000,
+            "I can review the pricing page tonight.",
+        ),
+        // A short answer is kept even when the same word was said on the call.
+        entry(MeetingSource::Microphone, 20_000, 20_400, "Okay."),
+    ];
+    assert_eq!(drop_echo(&mut transcript), 1);
+    assert_eq!(transcript.len(), 3);
+    assert!(
+        transcript
+            .iter()
+            .any(|entry| entry.text.starts_with("I can review"))
+    );
+    assert_eq!(
+        transcript
+            .iter()
+            .filter(|entry| entry.source == MeetingSource::Microphone)
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn made_up_titles_can_be_replaced_by_the_summary() {
+    assert!(has_default_title("Meeting"));
+    assert!(has_default_title(UNTITLED));
+    assert!(has_default_title("Zoom meeting"));
+    assert!(has_default_title("FaceTime call"));
+    assert!(has_default_title("Google Meet"));
+    assert!(!has_default_title("Weekly launch sync"));
+    assert!(!has_default_title("Team meeting"));
+}

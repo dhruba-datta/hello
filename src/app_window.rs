@@ -12,7 +12,7 @@ use crate::desktop_ui::{rgb, rgba};
 use gpui::{
     AnyElement, App, Bounds, Context, Div, Entity, FocusHandle, Focusable, FontWeight, IntoElement,
     KeyDownEvent, Modifiers as GpuiModifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, PathPromptOptions, Pixels, Point, Render, ScrollHandle, SharedString,
+    MouseMoveEvent, PathPromptOptions, Pixels, Point, Render, ScrollHandle, SharedString, Size,
     Subscription, Timer, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions,
     actions, deferred, div, img, linear_color_stop, linear_gradient, prelude::*, px, relative,
     size,
@@ -56,6 +56,7 @@ use crate::events::{
 use crate::history::{History, HistoryEntry, HistoryInsights, HistoryKind, HistoryRetention};
 use crate::login_item::{LoginItemRequest, LoginItemResponse, LoginItemStatus, LoginItemWorker};
 use crate::meeting::{self, MeetingManifest, MeetingRequest, MeetingStatus};
+use crate::meeting_summary::MeetingSummary;
 use crate::onboarding::{
     PermissionAction, PermissionKind, PermissionState, PermissionWarning, SetupStatus,
 };
@@ -141,6 +142,29 @@ fn about_update_button(
     } else {
         button
     })
+}
+
+/// A popup menu that closes on a mouse press outside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MenuKey {
+    Microphone,
+    HistoryRetention,
+    HistoryApps,
+    MeetingRetention,
+    HomeRow(u64),
+}
+
+fn click_closed_menu(
+    dismissed: Option<(MenuKey, Point<Pixels>)>,
+    menu: MenuKey,
+    event: &gpui::ClickEvent,
+) -> bool {
+    match (dismissed, event) {
+        (Some((closed, at)), gpui::ClickEvent::Mouse(click)) => {
+            closed == menu && click.down.position == at
+        }
+        _ => false,
+    }
 }
 
 /// The microphone menu is deferred above the settings panel and occludes
@@ -289,9 +313,11 @@ actions!(
         ShowAppearance,
         ShowGeneral,
         ShowProfile,
+        ShowHome,
         ShowSounds,
         HideApplication,
         MinimizeWindow,
+        ZoomWindow,
         QuitApplication,
         ShowCommands,
         ShowDictionary,
@@ -500,6 +526,11 @@ pub fn open_preview(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Height of the strip at the top of the window that acts as the title bar.
+const TITLE_BAR_HEIGHT: f32 = 28.0;
+/// The strip above the page panel: the show-sidebar button and the avatar.
+const TOP_BAR_HEIGHT: f32 = 36.0;
+
 fn open_new(
     app_window: &Rc<RefCell<Option<WindowHandle<AppWindow>>>>,
     event_path: PathBuf,
@@ -575,20 +606,24 @@ pub struct AppWindowPreview {
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 enum Pane {
+    #[default]
+    Home,
     HudLab,
     Meetings,
     Commands,
     Dictionary,
+    Snippets,
+    Transforms,
     Typing,
     Activity,
     History,
     Modes,
-    #[default]
     Settings,
     General,
     Appearance,
     Sounds,
     Profile,
+    Account,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -621,27 +656,50 @@ impl Pane {
         }
     }
 
-    const ALL: [Self; 13] = [
+    const ALL: [Self; 17] = [
+        Self::Home,
+        Self::Meetings,
         Self::Profile,
-        Self::General,
-        Self::Settings,
         Self::Dictionary,
+        Self::Snippets,
+        Self::Transforms,
+        Self::History,
         Self::Modes,
         Self::Commands,
         Self::Typing,
-        Self::Meetings,
-        Self::History,
+        Self::General,
+        Self::Settings,
         Self::Appearance,
         Self::Sounds,
+        Self::Account,
         Self::HudLab,
         Self::Activity,
+    ];
+
+    /// Settings pages open in the Settings sheet over the last page instead of in the
+    /// sidebar.
+    fn is_sheet(self) -> bool {
+        matches!(
+            self,
+            Self::General | Self::Settings | Self::Appearance | Self::Sounds | Self::Account
+        )
+    }
+
+    /// The Settings sheet's tabs, in order, with the heading each starts (if any).
+    const SHEET_TABS: [(Self, Option<&'static str>); 5] = [
+        (Self::General, Some("Settings")),
+        (Self::Settings, None),
+        (Self::Appearance, None),
+        (Self::Sounds, None),
+        (Self::Account, Some("Account")),
     ];
 
     fn all(developer_features: bool) -> Vec<Self> {
         Self::ALL
             .into_iter()
             .filter(|pane| match pane {
-                Self::Profile
+                Self::Home
+                | Self::Profile
                 | Self::General
                 | Self::Settings
                 | Self::Typing
@@ -650,6 +708,9 @@ impl Pane {
                 | Self::Modes
                 | Self::Commands
                 | Self::Dictionary
+                | Self::Snippets
+                | Self::Transforms
+                | Self::Account
                 | Self::History => true,
                 Self::Meetings => crate::MEETINGS_ENABLED,
                 Self::HudLab | Self::Activity => developer_features,
@@ -663,6 +724,8 @@ impl Pane {
             Self::Meetings => "Notetaker",
             Self::Commands => "Commands",
             Self::Dictionary => "Dictionary",
+            Self::Snippets => "Snippets",
+            Self::Transforms => "Transforms",
             Self::Activity => "Activity",
             Self::History => "History",
             Self::Modes => "Modes",
@@ -671,23 +734,17 @@ impl Pane {
             Self::General => "General",
             Self::Appearance => "Appearance",
             Self::Sounds => "Sounds",
-            Self::Profile => "Profile",
+            Self::Home => "Home",
+            Self::Profile => "Insights",
+            Self::Account => "Account",
         }
     }
 
-    /// The sidebar heading each pane is listed under.
+    /// The sidebar heading each pane is listed under. Settings pages live in the sheet.
     fn group(self) -> &'static str {
         match self {
-            // General leads without a heading, like the first group in System Settings.
-            Self::Profile | Self::General => "",
-            // Everything that turns your voice or keys into text.
-            Self::Settings | Self::Dictionary | Self::Modes | Self::Commands | Self::Typing => {
-                "Writing"
-            }
-            // What Hello has kept for you.
-            Self::Meetings | Self::History => "Library",
-            Self::Appearance | Self::Sounds => "Look & Sound",
             Self::HudLab | Self::Activity => "Developer",
+            _ => "",
         }
     }
 
@@ -698,11 +755,15 @@ impl Pane {
             Self::General => NavigationIcon::General,
             Self::Appearance => NavigationIcon::Appearance,
             Self::Sounds => NavigationIcon::Sounds,
-            Self::Profile => NavigationIcon::Profile,
+            Self::Home => NavigationIcon::Home,
+            Self::Profile => NavigationIcon::Insights,
+            Self::Account => NavigationIcon::Account,
             Self::Modes => NavigationIcon::Modes,
             Self::History => NavigationIcon::History,
             Self::Commands => NavigationIcon::Commands,
             Self::Dictionary => NavigationIcon::Dictionary,
+            Self::Snippets => NavigationIcon::Snippets,
+            Self::Transforms => NavigationIcon::Transforms,
             Self::Meetings => NavigationIcon::Meetings,
             Self::Activity => NavigationIcon::Activity,
             Self::HudLab => NavigationIcon::HudLab,
@@ -715,12 +776,16 @@ impl Pane {
             DeveloperPane::General => Self::General,
             DeveloperPane::Appearance => Self::Appearance,
             DeveloperPane::Sounds => Self::Sounds,
+            DeveloperPane::Home => Self::Home,
             DeveloperPane::Profile => Self::Profile,
+            DeveloperPane::Account => Self::Account,
             DeveloperPane::Modes => Self::Modes,
             DeveloperPane::History => Self::History,
             DeveloperPane::HudLab => Self::HudLab,
             DeveloperPane::Commands => Self::Commands,
             DeveloperPane::Dictionary => Self::Dictionary,
+            DeveloperPane::Snippets => Self::Snippets,
+            DeveloperPane::Transforms => Self::Transforms,
             DeveloperPane::Typing => Self::Typing,
             DeveloperPane::Meetings => Self::Meetings,
             DeveloperPane::Activity => Self::Activity,
@@ -733,12 +798,16 @@ impl Pane {
             Self::General => DeveloperPane::General,
             Self::Appearance => DeveloperPane::Appearance,
             Self::Sounds => DeveloperPane::Sounds,
+            Self::Home => DeveloperPane::Home,
             Self::Profile => DeveloperPane::Profile,
+            Self::Account => DeveloperPane::Account,
             Self::Modes => DeveloperPane::Modes,
             Self::History => DeveloperPane::History,
             Self::HudLab => DeveloperPane::HudLab,
             Self::Commands => DeveloperPane::Commands,
             Self::Dictionary => DeveloperPane::Dictionary,
+            Self::Snippets => DeveloperPane::Snippets,
+            Self::Transforms => DeveloperPane::Transforms,
             Self::Typing => DeveloperPane::Typing,
             Self::Meetings => DeveloperPane::Meetings,
             Self::Activity => DeveloperPane::Activity,
@@ -866,6 +935,16 @@ struct DictionaryEditor {
     editing: Option<usize>,
     /// Shown under the form when Save was pressed with a missing field.
     form_error: Option<&'static str>,
+    /// Which words the Dictionary page lists.
+    tab: DictionaryTab,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum DictionaryTab {
+    #[default]
+    All,
+    Mine,
+    Learned,
 }
 
 #[derive(Clone)]
@@ -930,6 +1009,19 @@ impl ApplicationCatalogState {
 
 /// A helper model download started from the Languages settings.
 /// The AI polish model being fetched in the background.
+/// "Polish again" on one History entry: running, then its result.
+/// A question about a meeting and, once the model replies, its answer.
+struct MeetingQuestion {
+    question: String,
+    answer: Option<std::result::Result<String, String>>,
+}
+
+struct HistoryRepolish {
+    id: u64,
+    running: Option<Receiver<std::result::Result<String, String>>>,
+    result: Option<std::result::Result<String, String>>,
+}
+
 struct PolishDownload {
     bytes: Arc<AtomicU64>,
     canceled: Arc<AtomicBool>,
@@ -946,6 +1038,7 @@ struct LanguageDownload {
 enum HotkeyKind {
     Dictation,
     PasteLast,
+    MeetingNotes,
 }
 
 fn set_hotkey_binding(settings: &mut AppSettings, kind: HotkeyKind, binding: HotkeyBinding) {
@@ -957,6 +1050,7 @@ fn set_hotkey_binding(settings: &mut AppSettings, kind: HotkeyKind, binding: Hot
             settings.dictation_hotkey = binding;
         }
         HotkeyKind::PasteLast => settings.paste_last_hotkey = Some(binding),
+        HotkeyKind::MeetingNotes => settings.meeting_notes_hotkey = Some(binding),
     }
 }
 
@@ -1109,6 +1203,7 @@ pub struct AppWindow {
     polish_toggle: ToggleSpring,
     polish_length_spring: ToggleSpring,
     polish_style_spring: ToggleSpring,
+    polish_ready_spring: ToggleSpring,
     history_copied_original: Option<u64>,
     mcp_setup_copied: bool,
     polish_download: Option<PolishDownload>,
@@ -1136,8 +1231,8 @@ pub struct AppWindow {
     hotkey_capture: HotkeyCaptureState,
     hotkey_capture_animation: ToggleSpring,
     hotkey_width_spring: ToggleSpring,
-    hotkey_side_animations: [ToggleSpring; 2],
-    hotkey_side_selection_springs: [ToggleSpring; 2],
+    hotkey_side_animations: [ToggleSpring; 3],
+    hotkey_side_selection_springs: [ToggleSpring; 3],
     window_focus: FocusHandle,
     hotkey_focus: FocusHandle,
     _hotkey_blur_subscription: Subscription,
@@ -1153,14 +1248,49 @@ pub struct AppWindow {
     meeting_transcript_id: Option<String>,
     meeting_transcript_reader: meeting::TranscriptReader,
     meeting_transcript_scroll: ScrollHandle,
+    /// The Summary tab, scrolled down to show a question and its answer.
+    meeting_summary_scroll: ScrollHandle,
     meeting_tab: MeetingTab,
     meeting_notes: ProcessingInput,
     meeting_notes_id: Option<String>,
     meeting_retention_open: bool,
+    /// The Notetaker's options panel above the notes list.
+    meeting_options_open: bool,
     meeting_detect_toggle: ToggleSpring,
     meeting_calendar_toggle: ToggleSpring,
     language_samples_toggle: ToggleSpring,
     meeting_copied: bool,
+    /// The notes row whose Copy was just pressed.
+    meeting_row_copied: Option<String>,
+    /// Filters the notes list by title, summary and transcript.
+    meeting_search: ProcessingInput,
+    /// Lower-case transcript text per meeting, read once for search.
+    meeting_search_text: std::collections::HashMap<String, String>,
+    /// The question box under a meeting.
+    meeting_ask: ProcessingInput,
+    /// Summaries read from disk or just written, per meeting (None: none yet).
+    meeting_summaries: std::collections::HashMap<String, Option<MeetingSummary>>,
+    /// The meeting being summarized and where the result arrives.
+    meeting_summary_job: Option<(
+        String,
+        Receiver<std::result::Result<MeetingSummary, String>>,
+    )>,
+    /// Why the last summary failed, per meeting.
+    meeting_summary_error: Option<(String, String)>,
+    /// Questions asked about `meeting_chat_id`, newest last.
+    meeting_chat: Vec<MeetingQuestion>,
+    meeting_chat_id: Option<String>,
+    meeting_ask_job: Option<Receiver<std::result::Result<String, String>>>,
+    /// Where the last export went, per meeting.
+    meeting_exported: Option<(String, std::result::Result<String, String>)>,
+    /// The transform being edited on the Transforms page, and its two fields.
+    transform_editing: Option<usize>,
+    /// ⌥-number keys that a macOS shortcut on this Mac also uses, read when the page opens.
+    transform_clashes: [bool; crate::transforms::SLOTS],
+    transform_name: ProcessingInput,
+    transform_instruction: ProcessingInput,
+    /// Today's calendar events and when they were read.
+    meeting_today: (u64, Vec<crate::calendar::CalendarEvent>),
     /// The meeting whose delete button was pressed once (asks to confirm).
     meeting_delete_armed: Option<String>,
     /// How long you spoke in the selected meeting.
@@ -1190,10 +1320,54 @@ pub struct AppWindow {
     settings_search_selected: usize,
     history_entries: Vec<HistoryEntry>,
     history_insights: HistoryInsights,
+    /// The newest dictations, shown on Home.
+    home_entries: Vec<HistoryEntry>,
+    /// The Home row whose text was just copied.
+    home_copied: Option<u64>,
+    /// The Home row whose ⋯ menu is open.
+    home_menu: Option<u64>,
+    /// The popup the last mouse press closed, and where that press was. A popup closes
+    /// on a press outside it and its own button counts as outside, so without this the
+    /// release of that same click would open it again.
+    menu_dismissed_by: Option<(MenuKey, Point<Pixels>)>,
+    /// Search on Home: open, and its field.
+    home_search_open: bool,
+    home_search: ProcessingInput,
+    /// The Home meetings card shows past notes instead of today's events.
+    home_meetings_past: bool,
+    /// The page behind the Settings sheet: the last page that is not a settings page.
+    main_pane: Pane,
+    /// The Settings tab shown when the sheet opens: the last one used.
+    sheet_tab: Pane,
+    /// The sidebar is hidden with the button by the window buttons.
+    sidebar_hidden: bool,
+    /// The Help menu above the Help item is open.
+    help_menu_open: bool,
+    /// What else uses each shortcut (dictation, paste last, meeting notes): macOS
+    /// shortcuts and menu shortcuts of open apps. Read only.
+    shortcut_clashes: [Vec<crate::shortcut_clashes::Clash>; 3],
+    /// The shortcuts `shortcut_clashes` was worked out for; `None` checks again.
+    shortcut_clashes_for: Option<[Option<HotkeyBinding>; 3]>,
+    /// The shortcut Settings is testing ("does it reach Hello?") and when the test began.
+    shortcut_test_running: Option<(HotkeyKind, Instant)>,
+    /// The last test's answer for each shortcut: heard or not.
+    shortcut_test_results: [Option<bool>; 3],
+    shortcut_clash_receiver: Option<
+        Receiver<(
+            [Option<HotkeyBinding>; 3],
+            [Vec<crate::shortcut_clashes::Clash>; 3],
+        )>,
+    >,
     selected_history: Option<u64>,
     history_error: Option<String>,
     history_clear_armed: bool,
     history_retention_open: bool,
+    /// History shows only dictations into this app when set.
+    history_app_filter: Option<String>,
+    history_app_menu_open: bool,
+    /// Apps in the retained history, most used first, for the filter menu.
+    history_apps: Vec<(String, usize)>,
+    history_repolish: Option<HistoryRepolish>,
     history_copied: Option<u64>,
     dictionary: DictionaryEditor,
 }
@@ -1216,10 +1390,13 @@ impl AppWindow {
                 Timer::after(Duration::from_millis(500)).await;
                 if window
                     .update(cx, |window, cx| {
-                        let application_catalog_changed = window.poll_application_catalog();
+                        let application_catalog_changed =
+                            window.poll_application_catalog() | window.poll_shortcut_clashes();
                         let transcription_changed = window.poll_transcription_download()
                             | window.poll_language_download()
                             | window.poll_polish_download()
+                            | window.poll_history_repolish()
+                            | window.poll_meeting_ai()
                             | window.poll_speaker_download();
                         let setup_changed = window.poll_setup(false);
                         let command_model_status = if window.preview {
@@ -1287,6 +1464,10 @@ impl AppWindow {
                     || preview.confirm_release_microphone,
                 ..AppSettings::default()
             };
+            // Screenshots for the public README use a made-up name.
+            if let Ok(name) = std::env::var("HELLO_PREVIEW_NAME") {
+                settings.profile_name = name;
+            }
             if let Some(scroll) = std::env::var("HELLO_PREVIEW_SCROLL")
                 .ok()
                 .and_then(|value| value.parse().ok())
@@ -1310,7 +1491,7 @@ impl AppWindow {
             if matches!(preview.pane, DeveloperPane::Modes) {
                 let mode = DictationMode {
                     name: "Work notes".into(),
-                    applications: vec!["Zed".into()],
+                    applications: vec!["Xcode".into()],
                     browser_hosts: vec!["github.com".into()],
                     replacements: vec![TextReplacement {
                         matched_phrase: "git hub".into(),
@@ -1477,7 +1658,12 @@ impl AppWindow {
         let history = if preview_mode {
             preview
                 .as_ref()
-                .is_some_and(|preview| matches!(preview.pane, DeveloperPane::History))
+                .is_some_and(|preview| {
+                    matches!(
+                        preview.pane,
+                        DeveloperPane::History | DeveloperPane::Home | DeveloperPane::Profile
+                    )
+                })
                 .then(preview_history)
                 .flatten()
         } else {
@@ -1494,7 +1680,7 @@ impl AppWindow {
         let mut dictionary = Self::dictionary_editor(cx);
         if preview.is_some() {
             dictionary.dictionary = sample_dictionary();
-            dictionary.form_open = true;
+            dictionary.form_open = std::env::var_os("HELLO_PREVIEW_FORM").is_some();
         }
         let meeting_notes = Self::meeting_notes_input(cx);
         let meeting_speaker_input = Self::processing_input("Their name", "", cx);
@@ -1596,6 +1782,12 @@ impl AppWindow {
                     .position(|style| *style == settings.polish.style)
                     .unwrap_or(0) as f32,
             ),
+            polish_ready_spring: ToggleSpring::at(
+                crate::polish::PolishKeepReady::ALL
+                    .iter()
+                    .position(|keep| *keep == settings.polish.keep_ready)
+                    .unwrap_or(0) as f32,
+            ),
             history_copied_original: None,
             mcp_setup_copied: false,
             polish_download: None,
@@ -1672,22 +1864,30 @@ impl AppWindow {
             hotkey_capture: HotkeyCaptureState::Idle,
             hotkey_capture_animation: ToggleSpring::new(false),
             hotkey_width_spring: ToggleSpring::at(HOTKEY_MIN_WIDTH),
-            hotkey_side_animations: [HotkeyKind::Dictation, HotkeyKind::PasteLast].map(|kind| {
+            hotkey_side_animations: [
+                HotkeyKind::Dictation,
+                HotkeyKind::PasteLast,
+                HotkeyKind::MeetingNotes,
+            ]
+            .map(|kind| {
                 ToggleSpring::new(
                     hotkey_binding(&settings, kind)
                         .and_then(standalone_modifier_side)
                         .is_some(),
                 )
             }),
-            hotkey_side_selection_springs: [HotkeyKind::Dictation, HotkeyKind::PasteLast].map(
-                |kind| {
-                    ToggleSpring::at(hotkey_side_index(
-                        hotkey_binding(&settings, kind)
-                            .and_then(standalone_modifier_side)
-                            .unwrap_or(ModifierSide::Either),
-                    ) as f32)
-                },
-            ),
+            hotkey_side_selection_springs: [
+                HotkeyKind::Dictation,
+                HotkeyKind::PasteLast,
+                HotkeyKind::MeetingNotes,
+            ]
+            .map(|kind| {
+                ToggleSpring::at(hotkey_side_index(
+                    hotkey_binding(&settings, kind)
+                        .and_then(standalone_modifier_side)
+                        .unwrap_or(ModifierSide::Either),
+                ) as f32)
+            }),
             window_focus,
             hotkey_focus,
             _hotkey_blur_subscription: hotkey_blur_subscription,
@@ -1707,6 +1907,7 @@ impl AppWindow {
             meeting_transcript_id: None,
             meeting_transcript_reader: meeting::TranscriptReader::default(),
             meeting_transcript_scroll: ScrollHandle::new(),
+            meeting_summary_scroll: ScrollHandle::new(),
             compiled_commands,
             commands,
             personal_commands_status,
@@ -1725,22 +1926,81 @@ impl AppWindow {
             settings_search_selected: 0,
             history_entries: Vec::new(),
             history_insights: HistoryInsights::default(),
+            home_entries: Vec::new(),
+            home_copied: None,
+            home_menu: None,
+            menu_dismissed_by: None,
+            home_search_open: false,
+            home_search: {
+                let entity = cx.new(|cx| TextInput::picker(cx, "Search your dictations", ""));
+                let changed = cx.subscribe(&entity, |_, _, _: &TextChanged, cx| cx.notify());
+                ProcessingInput {
+                    entity,
+                    _subscriptions: vec![changed],
+                }
+            },
+            home_meetings_past: false,
+            main_pane: Pane::Home,
+            sheet_tab: Pane::General,
+            sidebar_hidden: preview_mode
+                && std::env::var_os("HELLO_PREVIEW_SIDEBAR_HIDDEN").is_some(),
+            help_menu_open: preview_mode && std::env::var_os("HELLO_PREVIEW_HELP").is_some(),
+            shortcut_clashes: if preview_mode
+                && std::env::var_os("HELLO_PREVIEW_SHORTCUT_CLASHES").is_some()
+            {
+                sample_shortcut_clashes()
+            } else {
+                Default::default()
+            },
+            shortcut_clashes_for: None,
+            shortcut_clash_receiver: None,
+            shortcut_test_running: None,
+            shortcut_test_results: [None; 3],
             selected_history: None,
             history_error: None,
             history_clear_armed: false,
             history_retention_open: preview
                 .as_ref()
                 .is_some_and(|preview| preview.open_history_retention),
+            history_app_filter: None,
+            history_app_menu_open: false,
+            history_apps: Vec::new(),
+            history_repolish: None,
             history_copied: None,
             dictionary,
             meeting_tab: MeetingTab::Transcript,
             meeting_notes,
             meeting_notes_id: None,
             meeting_retention_open: false,
+            meeting_options_open: false,
             meeting_detect_toggle: ToggleSpring::new(detect_meetings),
             meeting_calendar_toggle: ToggleSpring::new(use_calendar),
             language_samples_toggle: ToggleSpring::new(collect_samples),
             meeting_copied: false,
+            meeting_row_copied: None,
+            meeting_search: Self::meeting_search_input(cx),
+            meeting_search_text: std::collections::HashMap::new(),
+            meeting_ask: Self::meeting_ask_input(cx),
+            meeting_summaries: std::collections::HashMap::new(),
+            meeting_summary_job: None,
+            meeting_summary_error: None,
+            meeting_chat: Vec::new(),
+            meeting_chat_id: None,
+            meeting_ask_job: None,
+            meeting_exported: None,
+            meeting_today: (0, Vec::new()),
+            transform_editing: None,
+            transform_clashes: [false; crate::transforms::SLOTS],
+            transform_name: ProcessingInput {
+                entity: cx.new(|cx| TextInput::new(cx, "Name, e.g. Shorter", "")),
+                _subscriptions: Vec::new(),
+            },
+            transform_instruction: ProcessingInput {
+                entity: cx.new(|cx| {
+                    TextInput::multiline(cx, "What the AI should do with the selected text", "")
+                }),
+                _subscriptions: Vec::new(),
+            },
             meeting_delete_armed: None,
             meeting_you_talk_ms: 0,
             meeting_speaker_editing: None,
@@ -1749,6 +2009,14 @@ impl AppWindow {
             speaker_download_error: None,
             screen_capture_allowed: None,
         };
+        if window.preview && window.pane == Pane::Meetings && preview_meetings().is_some() {
+            window.reload_meetings();
+            window.selected_meeting = window.meetings.first().map(|meeting| meeting.id.clone());
+            if std::env::var_os("HELLO_PREVIEW_SUMMARY").is_some() {
+                window.meeting_tab = MeetingTab::Summary;
+            }
+            window.load_selected_meeting();
+        }
         if !window.preview {
             if crate::MEETINGS_ENABLED {
                 window.reload_meetings();
@@ -1758,11 +2026,17 @@ impl AppWindow {
             }
             window.reload_events();
         }
+        if window.pane.is_sheet() {
+            window.sheet_tab = window.pane;
+        } else {
+            window.main_pane = window.pane;
+        }
         window.reload_history(cx);
+        window.reload_home();
         if window.preview {
             window.selected_history = window.history_entries.first().map(|entry| entry.id);
         }
-        if matches!(window.pane, Pane::Modes | Pane::History) {
+        if matches!(window.pane, Pane::Modes | Pane::History | Pane::Home) {
             window.ensure_application_catalog_load();
         }
         if window.pane == Pane::HudLab {
@@ -1781,7 +2055,8 @@ impl AppWindow {
             self.reload_events();
         }
         self.reload_history(cx);
-        if matches!(self.pane, Pane::Modes | Pane::History) {
+        self.reload_home();
+        if matches!(self.pane, Pane::Modes | Pane::History | Pane::Home) {
             self.ensure_application_catalog_load();
         }
         self.permission_refresh_at = Instant::now();
@@ -1795,8 +2070,14 @@ impl AppWindow {
 
     fn select_pane(&mut self, pane: Pane, cx: &mut Context<Self>) {
         self.pane = pane;
+        if pane.is_sheet() {
+            self.sheet_tab = pane;
+        } else {
+            self.main_pane = pane;
+        }
         self.mode_context_menu = None;
         self.history_retention_open = false;
+        self.history_app_menu_open = false;
         self.pending_microphone_policy = None;
         match pane {
             Pane::HudLab => self.apply_hud_lab(),
@@ -1805,6 +2086,14 @@ impl AppWindow {
                 self.meeting_copied = false;
                 self.meeting_retention_open = false;
                 self.reload_meetings();
+                // Open on the newest note rather than an empty panel.
+                if self.selected_meeting.is_none()
+                    && let Some(first) = self.meetings.first()
+                {
+                    self.selected_meeting = Some(first.id.clone());
+                    self.meeting_tab = MeetingTab::Transcript;
+                    self.load_selected_meeting();
+                }
             }
             Pane::Commands | Pane::Activity => self.reload_events(),
             Pane::History => {
@@ -1812,12 +2101,24 @@ impl AppWindow {
                 self.ensure_application_catalog_load();
             }
             Pane::Modes => self.ensure_application_catalog_load(),
-            Pane::Dictionary => self.reload_dictionary(cx),
+            Pane::Dictionary | Pane::Snippets => self.reload_dictionary(cx),
             Pane::Typing => self.typing_forget_armed = false,
-            Pane::Settings => self.permission_refresh_at = Instant::now(),
+            Pane::Transforms => {
+                self.transform_editing = None;
+                self.transform_clashes = crate::transforms::keys_used_by_macos();
+            }
+            Pane::Settings => {
+                self.permission_refresh_at = Instant::now();
+                // Apps may have opened or closed since the last look.
+                self.shortcut_clashes_for = None;
+            }
             Pane::Appearance => self.appearance_clock = Instant::now(),
-            Pane::General | Pane::Sounds => {}
+            Pane::General | Pane::Sounds | Pane::Account => {}
             Pane::Profile => self.reload_history(cx),
+            Pane::Home => {
+                self.reload_home();
+                self.ensure_application_catalog_load();
+            }
         }
         cx.notify();
     }
@@ -1920,6 +2221,63 @@ impl AppWindow {
         self.application_catalog = ApplicationCatalogState::Loaded(applications);
         self.application_catalog_receiver = None;
         true
+    }
+
+    /// Works out what else uses the three shortcuts while Settings is open, again after a
+    /// shortcut changes. Returns true when new results arrived.
+    /// Notes that a mouse press outside `menu` closed it.
+    fn note_menu_dismissed(&mut self, menu: MenuKey, event: &MouseDownEvent) {
+        self.menu_dismissed_by = Some((menu, event.position));
+    }
+
+    /// Whether this click on `menu`'s button is the press that just closed it, so the
+    /// button must leave it closed instead of opening it again.
+    fn click_closed_menu(&mut self, menu: MenuKey, event: &gpui::ClickEvent) -> bool {
+        let dismissed = self.menu_dismissed_by.take();
+        click_closed_menu(dismissed, menu, event)
+    }
+
+    fn poll_shortcut_clashes(&mut self) -> bool {
+        let mut changed = false;
+        if let Some(receiver) = &self.shortcut_clash_receiver
+            && let Ok((checked, clashes)) = receiver.try_recv()
+        {
+            self.shortcut_clash_receiver = None;
+            self.shortcut_clashes = clashes;
+            self.shortcut_clashes_for = Some(checked);
+            changed = true;
+        }
+        let bindings = [
+            HotkeyKind::Dictation,
+            HotkeyKind::PasteLast,
+            HotkeyKind::MeetingNotes,
+        ]
+        .map(|kind| hotkey_binding(&self.settings, kind).cloned());
+        if self.preview
+            || self.pane != Pane::Settings
+            || self.shortcut_clash_receiver.is_some()
+            || self.shortcut_clashes_for.as_ref() == Some(&bindings)
+        {
+            return changed;
+        }
+        let (sender, receiver) = sync_channel(1);
+        thread::spawn(move || {
+            let started = Instant::now();
+            let clashes = bindings.clone().map(|binding| {
+                binding
+                    .as_ref()
+                    .map(crate::shortcut_clashes::find)
+                    .unwrap_or_default()
+            });
+            tracing::info!(
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                ?clashes,
+                "checked what else uses Hello's shortcuts"
+            );
+            let _ = sender.send((bindings, clashes));
+        });
+        self.shortcut_clash_receiver = Some(receiver);
+        changed
     }
 
     fn ensure_application_catalog_load(&mut self) {
@@ -2305,7 +2663,21 @@ impl AppWindow {
                 {
                     self.meeting_refresh_started_ms = None;
                 }
+                // Notes that just finished get their summary written by themselves.
+                let finished: Vec<String> = meetings
+                    .iter()
+                    .filter(|meeting| {
+                        meeting.status == MeetingStatus::Complete
+                            && self.meetings.iter().any(|previous| {
+                                previous.id == meeting.id && previous.status.is_active()
+                            })
+                    })
+                    .map(|meeting| meeting.id.clone())
+                    .collect();
                 self.meetings = meetings;
+                for id in finished {
+                    self.auto_summarize(id);
+                }
                 if meeting::active(&self.meetings)
                     .is_none_or(|meeting| meeting.status == MeetingStatus::Transcribing)
                 {
@@ -2483,6 +2855,20 @@ impl AppWindow {
         }
     }
 
+    /// Refresh the newest dictations and the totals shown on Home. True when either changed.
+    fn reload_home(&mut self) -> bool {
+        let Some(history) = &self.history else {
+            return false;
+        };
+        let mut entries = history.search_in_app("", None);
+        entries.truncate(HOME_RECENT_ENTRIES);
+        let insights = history.insights();
+        let changed = entries != self.home_entries || insights != self.history_insights;
+        self.home_entries = entries;
+        self.history_insights = insights;
+        changed
+    }
+
     /// Refresh the bounded history snapshot for the current search query.
     fn reload_history(&mut self, cx: &App) {
         let Some(history) = &self.history else {
@@ -2492,7 +2878,15 @@ impl AppWindow {
             return;
         };
         let query = self.history_search.entity.read(cx).text().to_string();
-        self.history_entries = history.search(&query);
+        self.history_apps = history.applications();
+        if self
+            .history_app_filter
+            .as_ref()
+            .is_some_and(|wanted| !self.history_apps.iter().any(|(name, _)| name == wanted))
+        {
+            self.history_app_filter = None;
+        }
+        self.history_entries = history.search_in_app(&query, self.history_app_filter.as_deref());
         self.history_insights = history.insights();
         if self
             .selected_history
@@ -2505,6 +2899,9 @@ impl AppWindow {
     /// Refresh the visible history while the pane is open so entries recorded
     /// by the recognition side appear without reopening the pane.
     fn poll_history(&mut self, cx: &App) -> bool {
+        if !self.preview && self.pane == Pane::Home {
+            return self.reload_home();
+        }
         if self.preview || self.pane != Pane::History || self.history.is_none() {
             return false;
         }
@@ -2583,6 +2980,76 @@ impl AppWindow {
         cx.notify();
     }
 
+    fn set_history_app_filter(&mut self, application: Option<String>, cx: &mut Context<Self>) {
+        self.history_app_menu_open = false;
+        if self.history_app_filter != application {
+            self.history_app_filter = application;
+            self.selected_history = None;
+            self.reload_history(cx);
+        }
+        cx.notify();
+    }
+
+    /// Run AI polish again on what was said, as the dictation pipeline would (smart editing
+    /// first, the dictionary after), and copy the result.
+    fn repolish_history_entry(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(entry) = self.history_entries.iter().find(|entry| entry.id == id) else {
+            return;
+        };
+        if self
+            .history_repolish
+            .as_ref()
+            .is_some_and(|repolish| repolish.running.is_some())
+        {
+            return;
+        }
+        let spoken = crate::smart_editing::strip_press_enter(&entry.raw_text)
+            .filter(|rest| !rest.is_empty())
+            .unwrap_or_else(|| entry.raw_text.clone());
+        let text = crate::smart_editing::apply(&spoken, crate::app_settings::smart_editing());
+        let context = crate::context::ContextSnapshot {
+            application: entry.application.clone(),
+            ..Default::default()
+        };
+        let (sender, receiver) = sync_channel(1);
+        thread::spawn(move || {
+            let result = crate::polish::repolish(&text, &context)
+                .map(|polished| crate::dictionary::apply(&polished, true));
+            let _ = sender.send(result);
+        });
+        self.history_repolish = Some(HistoryRepolish {
+            id,
+            running: Some(receiver),
+            result: None,
+        });
+        cx.notify();
+    }
+
+    fn poll_history_repolish(&mut self) -> bool {
+        let Some(repolish) = self.history_repolish.as_mut() else {
+            return false;
+        };
+        let Some(running) = &repolish.running else {
+            return false;
+        };
+        let result = match running.try_recv() {
+            Ok(result) => result,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Err("AI polish stopped unexpectedly.".to_string())
+            }
+        };
+        let result = result.and_then(|text| {
+            arboard::Clipboard::new()
+                .and_then(|mut clipboard| clipboard.set_text(text.clone()))
+                .map(|()| text)
+                .map_err(|error| format!("Polished, but copying failed: {error}"))
+        });
+        repolish.running = None;
+        repolish.result = Some(result);
+        true
+    }
+
     fn delete_history_entry(&mut self, id: u64, cx: &mut Context<Self>) {
         if let Some(history) = &self.history {
             if let Err(error) = history.delete(id) {
@@ -2611,11 +3078,14 @@ impl AppWindow {
 
     fn render_history(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let retention = self.settings.history_retention;
-        let search = div().w(px(220.0)).child(self.history_search.entity.clone());
+        let search = div().w(px(130.0)).child(self.history_search.entity.clone());
         let retention_control = glyph_button(Glyph::Clock, format!("Keep {}", retention.label()))
             .id("history-retention")
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.history_retention_open = true;
+            .on_click(cx.listener(|this, event, _, cx| {
+                if !this.click_closed_menu(MenuKey::HistoryRetention, event) {
+                    this.history_retention_open = !this.history_retention_open;
+                }
+                this.history_app_menu_open = false;
                 cx.notify();
             }));
         let retention_control = div().relative().child(retention_control).when(
@@ -2635,7 +3105,8 @@ impl AppWindow {
                         .bg(rgb(POPOVER))
                         .shadow_lg()
                         .occlude()
-                        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                        .on_mouse_down_out(cx.listener(|this, event, _, cx| {
+                            this.note_menu_dismissed(MenuKey::HistoryRetention, event);
                             this.history_retention_open = false;
                             cx.notify();
                         }))
@@ -2661,9 +3132,9 @@ impl AppWindow {
         let clear = glyph_button(
             Glyph::Trash,
             if self.history_clear_armed {
-                "Really clear all?"
+                "Clear all?"
             } else {
-                "Clear all"
+                "Clear"
             },
         )
         .id("history-clear")
@@ -2675,11 +3146,82 @@ impl AppWindow {
         })
         .on_click(cx.listener(|this, _, _, cx| this.clear_history(cx)))
         .into_any_element();
+        let app_label = match &self.history_app_filter {
+            Some(name) if name.chars().count() > 12 => {
+                format!("{}\u{2026}", name.chars().take(11).collect::<String>())
+            }
+            Some(name) => name.clone(),
+            None => "All apps".into(),
+        };
+        let app_button = glyph_button(Glyph::Apps, app_label)
+            .id("history-app-filter")
+            .when(self.history_app_filter.is_some(), |button| {
+                button.bg(tone(SURFACE_SELECTED))
+            })
+            .on_click(cx.listener(|this, event, _, cx| {
+                if !this.click_closed_menu(MenuKey::HistoryApps, event) {
+                    this.history_app_menu_open = !this.history_app_menu_open;
+                }
+                this.history_retention_open = false;
+                cx.notify();
+            }));
+        let app_choices: Vec<(Option<String>, String)> =
+            std::iter::once((None, "All apps".to_string()))
+                .chain(
+                    self.history_apps
+                        .iter()
+                        .take(HISTORY_FILTER_APPS)
+                        .map(|(name, count)| {
+                            (Some(name.clone()), format!("{name} \u{b7} {count}"))
+                        }),
+                )
+                .collect();
+        let current_app = self.history_app_filter.clone();
+        let app_control =
+            div()
+                .relative()
+                .child(app_button)
+                .when(self.history_app_menu_open, |control| {
+                    control.child(deferred(
+                        div()
+                            .id("history-app-menu")
+                            .absolute()
+                            .top(px(36.0))
+                            .right_0()
+                            .w(px(200.0))
+                            .p_1()
+                            .rounded(px(12.0))
+                            .border_1()
+                            .border_color(rgba(0xffffff1f))
+                            .bg(rgb(POPOVER))
+                            .shadow_lg()
+                            .occlude()
+                            .on_mouse_down_out(cx.listener(|this, event, _, cx| {
+                                this.note_menu_dismissed(MenuKey::HistoryApps, event);
+                                this.history_app_menu_open = false;
+                                cx.notify();
+                            }))
+                            .children(app_choices.into_iter().enumerate().map(
+                                |(index, (choice, label))| {
+                                    let selected = choice == current_app;
+                                    compact_button(label)
+                                        .id(("history-app-choice", index))
+                                        .w_full()
+                                        .when(selected, |item| item.bg(tone(SURFACE_SELECTED)))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.set_history_app_filter(choice.clone(), cx);
+                                        }))
+                                },
+                            )),
+                    ))
+                });
         let header_action = div()
             .flex()
             .items_center()
             .gap_2()
             .child(search)
+            .child(app_control)
             .child(retention_control)
             .child(clear)
             .into_any_element();
@@ -2699,7 +3241,7 @@ impl AppWindow {
             }
             let id = entry.id;
             let selected = effective_selected == Some(id);
-            let preview = entry.final_text.replace('\n', " ");
+            let preview = history_preview(&entry.final_text);
             let application = entry.application.clone();
             let app_icon = application.as_deref().map(|name| {
                 application_icon(
@@ -2708,24 +3250,43 @@ impl AppWindow {
                     14.0,
                 )
             });
-            let (kind_glyph, kind_tint) = history_kind_style(entry.kind);
             let mut meta = clock_time(entry.timestamp_ms);
             if let Some(application) = &application {
                 meta.push_str(" · ");
                 meta.push_str(application);
             }
+            let group: SharedString = format!("history-row-{index}").into();
+            let copied = self.history_copied == Some(id);
+            let hover = hover_bar(group.clone(), copied)
+                .child(
+                    hover_icon(
+                        ("history-row-copy", index),
+                        if copied { Glyph::Check } else { Glyph::Copy },
+                        if copied { POSITIVE } else { TEXT_SOFT },
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.selected_history = Some(id);
+                        this.copy_history_entry(id, cx);
+                    })),
+                )
+                .child(
+                    hover_icon(("history-row-delete", index), Glyph::Trash, TEXT_SOFT).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.delete_history_entry(id, cx);
+                        }),
+                    ),
+                );
             rows.push(
                 list_row(selected)
                     .id(("history-entry", index))
+                    .relative()
+                    .group(group)
                     .flex_row()
                     .items_start()
                     .gap(px(10.0))
                     .py(px(10.0))
-                    .child(
-                        div()
-                            .pt(px(1.0))
-                            .child(glyph_badge(kind_glyph, 26.0, kind_tint)),
-                    )
                     .child(
                         div()
                             .w(px(HISTORY_ROW_TEXT_WIDTH))
@@ -2756,6 +3317,7 @@ impl AppWindow {
                                     ),
                             ),
                     )
+                    .child(hover)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.selected_history = Some(id);
                         this.history_clear_armed = false;
@@ -2765,7 +3327,6 @@ impl AppWindow {
             );
         }
         let retention_off = retention.is_off();
-        let insights = render_history_insights(&self.history_insights);
         div()
             .size_full()
             .flex()
@@ -2777,7 +3338,7 @@ impl AppWindow {
             ))
             .child(
                 pane_body().px_5().pb_5().pt_1().child(
-                    pane_content().h_full().gap_4().child(insights).child(
+                    pane_content().h_full().gap_4().child(
                         div()
                             .flex_1()
                             .min_h(px(0.0))
@@ -2788,6 +3349,11 @@ impl AppWindow {
                                 "history-list",
                                 if retention_off {
                                     Some("History is off. New dictations are not retained.")
+                                } else if self.history_entries.is_empty()
+                                    && self.history_error.is_none()
+                                    && self.history_app_filter.is_some()
+                                {
+                                    Some("No dictations into this app match.")
                                 } else if self.history_entries.is_empty()
                                     && self.history_error.is_none()
                                 {
@@ -2831,7 +3397,14 @@ impl AppWindow {
         let id = entry.id;
         let copied = self.history_copied == Some(id);
         let show_raw = entry.raw_text.trim() != entry.final_text.trim();
-        let (kind_glyph, kind_tint) = history_kind_style(entry.kind);
+        let can_repolish = self.settings.polish.enabled
+            && matches!(entry.kind, HistoryKind::Dictation | HistoryKind::Send);
+        let repolish = self
+            .history_repolish
+            .as_ref()
+            .filter(|repolish| repolish.id == id);
+        let repolishing = repolish.is_some_and(|repolish| repolish.running.is_some());
+        let repolished = repolish.and_then(|repolish| repolish.result.clone());
         let words = entry.final_text.split_whitespace().count();
         let when = format!(
             "{} at {}",
@@ -2925,33 +3498,29 @@ impl AppWindow {
                             .flex_wrap()
                             .gap_3()
                             .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_3()
-                                    .child(glyph_badge(kind_glyph, 38.0, kind_tint))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_col()
-                                            .gap(px(2.0))
-                                            .child(
-                                                div()
-                                                    .text_size(px(16.0))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .child(entry.kind.label()),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(px(11.5))
-                                                    .text_color(rgb(MUTED))
-                                                    .child(when),
-                                            ),
-                                    ),
+                                div().flex().items_center().gap_3().child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(16.0))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .child(entry.kind.label()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.5))
+                                                .text_color(rgb(MUTED))
+                                                .child(when),
+                                        ),
+                                ),
                             )
                             .child(
                                 div()
                                     .flex()
+                                    .flex_wrap()
                                     .items_center()
                                     .gap_2()
                                     .child(
@@ -2971,6 +3540,24 @@ impl AppWindow {
                                             }),
                                         ),
                                     )
+                                    .when(can_repolish, |actions| {
+                                        actions.child(
+                                            detail_button(
+                                                Glyph::Wand,
+                                                if repolishing {
+                                                    "Polishing\u{2026}"
+                                                } else {
+                                                    "Polish again"
+                                                },
+                                                "polish-again",
+                                            )
+                                            .on_click(
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.repolish_history_entry(id, cx)
+                                                }),
+                                            ),
+                                        )
+                                    })
                                     .child(
                                         detail_button(
                                             Glyph::Book,
@@ -3007,6 +3594,27 @@ impl AppWindow {
                             })),
                     )
                     .child(text_card("Final text", entry.final_text.clone(), true))
+                    .when_some(repolished, |detail, result| match result {
+                        Ok(text) => detail.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .child(text_card("Polished again", text, false))
+                                .child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .text_color(rgb(POSITIVE))
+                                        .child("Copied. Paste it where you need it."),
+                                ),
+                        ),
+                        Err(error) => detail.child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(rgb(NEGATIVE))
+                                .child(error),
+                        ),
+                    })
                     .when(show_raw, |detail| {
                         let copied_original = self.history_copied_original == Some(id);
                         detail.child(
@@ -3050,11 +3658,11 @@ impl AppWindow {
             .into_iter()
             .enumerate()
         {
-            // The profile has its own card at the bottom of the sidebar.
-            if pane == Pane::Profile {
+            // Settings pages open in the Settings sheet.
+            if pane.is_sheet() {
                 continue;
             }
-            let selected = self.pane == pane;
+            let selected = self.main_pane == pane;
             let item = navigation_item(pane.icon(), selected)
                 .id(("app-nav", index))
                 .child(pane.label())
@@ -3067,56 +3675,249 @@ impl AppWindow {
                 _ => groups.push((pane.group(), vec![item])),
             }
         }
-        let name = profile_display_name(&self.settings);
-        let profile_selected = self.pane == Pane::Profile;
-        let profile_card = div()
-            .id("sidebar-profile")
-            .flex_none()
-            .mt_3()
-            .p(px(8.0))
+        let help_item = navigation_item(NavigationIcon::Help, self.help_menu_open)
+            .id("sidebar-help")
+            .child("Help")
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.help_menu_open = !this.help_menu_open;
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            );
+        let help_menu = self.help_menu_open.then(|| self.render_help_menu(cx));
+        let hide_sidebar =
+            sidebar_toggle_button("hide-sidebar").on_click(cx.listener(|this, _, _, cx| {
+                this.sidebar_hidden = true;
+                this.help_menu_open = false;
+                cx.notify();
+            }));
+        let settings_open = self.pane.is_sheet();
+        let settings_item = navigation_item(NavigationIcon::Preferences, settings_open)
+            .id("sidebar-settings")
+            .child("Settings")
+            .on_click(cx.listener(|this, _, _, cx| {
+                let tab = this.sheet_tab;
+                this.select_pane(tab, cx);
+            }));
+        let brand = div()
+            .px(px(8.0))
+            .pt(px(6.0))
+            .pb(px(14.0))
             .flex()
             .items_center()
-            .gap_2p5()
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(if profile_selected {
-                rgba(0xffffff2e)
-            } else {
-                tone(LINE)
-            })
-            .bg(tone(if profile_selected {
-                SURFACE_SELECTED
-            } else {
-                SURFACE
-            }))
-            .when(!profile_selected, |card| {
-                card.hover(|card| card.bg(tone(SURFACE_HOVER)))
-            })
-            .child(profile_avatar(&name, 30.0))
+            .gap(px(7.0))
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
+                    .size(px(20.0))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(6.0))
+                    .bg(linear_gradient(
+                        140.0,
+                        linear_color_stop(gpui::rgb(0xff8a3d), 0.0),
+                        linear_color_stop(gpui::rgb(0xff4f7b), 1.0),
+                    ))
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::EXTRA_BOLD)
+                    .text_color(gpui::rgb(0xffffff))
+                    .child("h"),
+            )
+            .child(
+                div()
+                    .text_size(px(15.0))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(TEXT))
+                    .child("Hello"),
+            )
+            // Hide the sidebar from the row with Hello's name, at its right end.
+            .child(div().flex_1())
+            .child(hide_sidebar);
+        sidebar_frame()
+            .relative()
+            .w(px(SIDEBAR_WIDTH))
+            .px(px(8.0))
+            .pt(px(6.0))
+            .pb(px(10.0))
+            .flex()
+            .flex_col()
+            // Room for the window buttons.
+            .child(div().h(px(28.0)))
+            .child(div().h(px(6.0)))
+            .child(brand)
+            .children(groups.into_iter().map(|(group, items)| {
+                div()
                     .flex()
                     .flex_col()
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(px(13.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(TEXT))
-                            .child(name),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(rgba(crate::desktop_ui::SIDEBAR_SECONDARY))
-                            .child("View profile"),
-                    ),
+                    .gap(px(1.0))
+                    .when(!group.is_empty(), |section| {
+                        section.child(
+                            div()
+                                .px(px(8.0))
+                                .pt(px(14.0))
+                                .pb(px(4.0))
+                                .text_size(px(10.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(FAINT))
+                                .child(group.to_uppercase()),
+                        )
+                    })
+                    .children(items)
+            }))
+            .child(div().flex_1())
+            // The version lives in Settings → Account; the sidebar only flags an update.
+            .children(
+                sidebar_update_button(self.update_status, self.preview)
+                    .map(|button| button.mb_2().justify_center()),
             )
-            .on_click(cx.listener(|this, _, _, cx| this.select_pane(Pane::Profile, cx)));
+            .child(settings_item)
+            .child(help_item)
+            .children(help_menu)
+            .into_any_element()
+    }
 
-        // While searching, matching settings take the place of the page list.
+    /// The strip above the page panel: the show-sidebar button (while the sidebar is
+    /// hidden) and the avatar, which opens Account.
+    fn render_top_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let name = profile_display_name(&self.settings);
+        let show_sidebar = self.sidebar_hidden.then(|| {
+            sidebar_toggle_button("show-sidebar").on_click(cx.listener(|this, _, _, cx| {
+                this.sidebar_hidden = false;
+                cx.notify();
+            }))
+        });
+        div()
+            .absolute()
+            .top_0()
+            .left(px(if self.sidebar_hidden {
+                0.0
+            } else {
+                SIDEBAR_WIDTH
+            }))
+            .right_0()
+            .h(px(TOP_BAR_HEIGHT))
+            .pr(px(14.0))
+            // Clear of the window buttons when the sidebar is hidden.
+            .pl(px(if self.sidebar_hidden { 72.0 } else { 8.0 }))
+            .flex()
+            .items_center()
+            .children(show_sidebar)
+            .child(div().flex_1())
+            .child(
+                div()
+                    .id("top-bar-avatar")
+                    .rounded_full()
+                    .child(profile_avatar(&name, 24.0))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.select_pane(Pane::Account, cx);
+                    })),
+            )
+            .into_any_element()
+    }
+
+    /// How far the page panel starts from the window's left edge.
+    fn sidebar_width(&self) -> f32 {
+        if self.sidebar_hidden {
+            8.0
+        } else {
+            SIDEBAR_WIDTH
+        }
+    }
+
+    /// Help: what's new, shortcuts, reporting a problem and the log folder.
+    fn render_help_menu(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        const RELEASES: &str = "https://github.com/dhruba-datta/hello/releases";
+        const ISSUES: &str = "https://github.com/dhruba-datta/hello/issues/new";
+        const WEBSITE: &str = "https://hello.minutecampus.com";
+        let item = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .h(px(28.0))
+                .px(px(10.0))
+                .flex()
+                .items_center()
+                .rounded(px(6.0))
+                .text_size(px(12.5))
+                .text_color(rgb(TEXT))
+                .hover(|item| item.bg(rgb(crate::desktop_ui::NAV_HOVER)))
+                .child(label)
+        };
+        // Like the other menus: act on mouse down, before the window's own mouse-down
+        // handler closes the menu.
+        let open = |target: &'static str| {
+            move |this: &mut Self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>| {
+                this.help_menu_open = false;
+                open_externally(target);
+                cx.stop_propagation();
+                cx.notify();
+            }
+        };
+        div()
+            .id("help-menu")
+            .absolute()
+            .left(px(8.0))
+            .bottom(px(44.0))
+            .w(px(200.0))
+            .p(px(5.0))
+            .flex()
+            .flex_col()
+            .rounded(px(10.0))
+            .border_1()
+            .border_color(tone(LINE))
+            .bg(rgb(POPOVER))
+            .shadow_lg()
+            .child(
+                item("help-whats-new", "What's new")
+                    .on_mouse_down(MouseButton::Left, cx.listener(open(RELEASES))),
+            )
+            .child(item("help-shortcuts", "Keyboard shortcuts").on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.help_menu_open = false;
+                    cx.stop_propagation();
+                    this.select_pane(Pane::Settings, cx);
+                }),
+            ))
+            .child(
+                item("help-website", "Hello website")
+                    .on_mouse_down(MouseButton::Left, cx.listener(open(WEBSITE))),
+            )
+            .child(div().my(px(4.0)).h(px(1.0)).bg(tone(LINE)))
+            .child(
+                item("help-report", "Report a problem")
+                    .on_mouse_down(MouseButton::Left, cx.listener(open(ISSUES))),
+            )
+            .child(item("help-logs", "Open the log folder").on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.help_menu_open = false;
+                    if let Ok(logs) = crate::app_paths::logs_dir() {
+                        open_externally(&logs.to_string_lossy());
+                    }
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            ))
+            .into_any_element()
+    }
+
+    fn close_settings_sheet(&mut self, cx: &mut Context<Self>) {
+        let page = self.main_pane;
+        self.select_pane(page, cx);
+    }
+
+    /// Settings as a sheet over the current page: tabs and the settings search on the
+    /// left, the chosen settings page on the right.
+    fn render_settings_sheet(
+        &mut self,
+        body: AnyElement,
+        viewport: Size<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        // While searching, matching settings take the place of the tabs.
         let searching = !self
             .settings_search
             .entity
@@ -3124,16 +3925,26 @@ impl AppWindow {
             .text()
             .trim()
             .is_empty();
-        let search_results = if searching {
+        let mut nav: Vec<AnyElement> = Vec::new();
+        if searching {
             let results = self.settings_search_results(cx);
             let selected = self
                 .settings_search_selected
                 .min(results.len().saturating_sub(1));
-            let rows: Vec<AnyElement> = results
-                .into_iter()
-                .enumerate()
-                .map(|(index, entry)| {
-                    let page = entry.page;
+            if results.is_empty() {
+                nav.push(
+                    div()
+                        .px_2()
+                        .pt_3()
+                        .text_size(px(12.0))
+                        .text_color(rgb(MUTED))
+                        .child("No settings match.")
+                        .into_any_element(),
+                );
+            }
+            for (index, entry) in results.into_iter().enumerate() {
+                let page = entry.page;
+                nav.push(
                     navigation_item(page.icon(), index == selected)
                         .id(("settings-search-result", index))
                         .child(
@@ -3148,80 +3959,120 @@ impl AppWindow {
                         .child(
                             div()
                                 .flex_none()
-                                .pr_1()
-                                .text_size(px(11.0))
-                                .font_weight(FontWeight::NORMAL)
-                                .text_color(rgba(crate::desktop_ui::SIDEBAR_SECONDARY))
+                                .text_size(px(10.5))
+                                .text_color(rgb(FAINT))
                                 .child(page.label()),
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.open_settings_search_result(page, cx);
                         }))
-                        .into_any_element()
-                })
-                .collect();
-            Some(if rows.is_empty() {
-                div()
-                    .px_3()
-                    .pt_3()
-                    .text_size(px(12.0))
-                    .text_color(rgba(crate::desktop_ui::SIDEBAR_SECONDARY))
-                    .child("No settings match.")
-                    .into_any_element()
-            } else {
-                div()
-                    .pt_2()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .children(rows)
-                    .into_any_element()
-            })
+                        .into_any_element(),
+                );
+            }
         } else {
-            None
-        };
-        let groups = if searching { Vec::new() } else { groups };
-
-        sidebar_frame()
-            .w(px(SIDEBAR_WIDTH))
-            .px(px(10.0))
-            .pt(px(44.0))
-            .pb_4()
+            for (index, (tab, heading)) in Pane::SHEET_TABS.into_iter().enumerate() {
+                if let Some(heading) = heading {
+                    nav.push(
+                        div()
+                            .px(px(8.0))
+                            .pt(px(if index == 0 { 8.0 } else { 16.0 }))
+                            .pb(px(4.0))
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(FAINT))
+                            .child(heading.to_uppercase())
+                            .into_any_element(),
+                    );
+                }
+                nav.push(
+                    navigation_item(tab.icon(), self.pane == tab)
+                        .id(("settings-tab", index))
+                        .child(tab.label())
+                        .on_click(cx.listener(move |this, _, _, cx| this.select_pane(tab, cx)))
+                        .into_any_element(),
+                );
+            }
+        }
+        let width = (f32::from(viewport.width) - 80.0).clamp(560.0, 900.0);
+        let height = (f32::from(viewport.height) - 64.0).clamp(420.0, 680.0);
+        div()
+            .id("settings-sheet-backdrop")
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .occlude()
             .flex()
-            .flex_col()
+            .items_center()
+            .justify_center()
+            .bg(rgba(0x00000080))
+            .on_click(cx.listener(|this, _, _, cx| this.close_settings_sheet(cx)))
             .child(
                 div()
-                    .px(px(2.0))
-                    .pb_1()
-                    .child(self.settings_search.entity.clone()),
-            )
-            .children(search_results)
-            .children(groups.into_iter().map(|(group, items)| {
-                div()
+                    .id("settings-sheet")
+                    .relative()
+                    .w(px(width))
+                    .h(px(height))
                     .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .when(!group.is_empty(), |section| {
-                        section.child(
-                            div()
-                                .px_3()
-                                .pt(px(14.0))
-                                .pb(px(4.0))
-                                .text_size(px(11.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgba(crate::desktop_ui::SIDEBAR_SECONDARY))
-                                .child(group),
-                        )
-                    })
-                    .children(items)
-            }))
-            .child(div().flex_1())
-            // The version lives on the Profile page; the sidebar only flags an update.
-            .children(
-                sidebar_update_button(self.update_status, self.preview)
-                    .map(|button| button.mt_3().justify_center()),
+                    .rounded(px(16.0))
+                    .border_1()
+                    .border_color(tone(LINE))
+                    .bg(tone(crate::desktop_ui::CONTENT))
+                    .shadow_lg()
+                    .overflow_hidden()
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .w(px(208.0))
+                            .h_full()
+                            .flex_none()
+                            .px(px(10.0))
+                            .pt(px(16.0))
+                            .pb(px(12.0))
+                            .flex()
+                            .flex_col()
+                            .bg(tone(crate::desktop_ui::WINDOW))
+                            .child(div().pb_1().child(self.settings_search.entity.clone()))
+                            .child(
+                                div()
+                                    .id("settings-sheet-tabs")
+                                    .flex_1()
+                                    .min_h_0()
+                                    .overflow_y_scroll()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(1.0))
+                                    .children(nav),
+                            )
+                            .child(
+                                div()
+                                    .px(px(8.0))
+                                    .pt_2()
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(FAINT))
+                                    .child(format!("Hello {APP_VERSION} · Minute Campus")),
+                            ),
+                    )
+                    .child(div().flex_1().min_w_0().h_full().child(body))
+                    .child(
+                        div()
+                            .id("settings-sheet-close")
+                            .absolute()
+                            .top(px(12.0))
+                            .right(px(12.0))
+                            .size(px(26.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .text_size(px(12.0))
+                            .text_color(rgb(MUTED))
+                            .cursor_pointer()
+                            .hover(|button| button.bg(tone(SURFACE_HOVER)).text_color(rgb(TEXT)))
+                            .child("\u{2715}")
+                            .on_click(cx.listener(|this, _, _, cx| this.close_settings_sheet(cx))),
+                    ),
             )
-            .child(profile_card)
             .into_any_element()
     }
 
@@ -3446,119 +4297,1003 @@ impl AppWindow {
         )
     }
 
-    fn render_profile(&mut self) -> AnyElement {
+    fn open_history_entry(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.history_app_filter = None;
+        self.select_pane(Pane::History, cx);
+        if self.history_entries.iter().any(|entry| entry.id == id) {
+            self.selected_history = Some(id);
+        }
+        cx.notify();
+    }
+
+    /// Home: a welcome, a banner, the newest dictations by day on
+    /// the left and a quiet stats card on the right.
+    fn render_home(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        // GPUI's flex sizing lets long text push this two-column page wider than the panel,
+        // so the columns get explicit widths from the window.
+        let panel = f32::from(window.viewport_size().width) - self.sidebar_width() - 10.0 - 72.0;
+        let left_width = (panel.min(1060.0) - 250.0 - 24.0).max(320.0);
+        // Row: padding, time column, gap, text, gap, actions.
+        let text_width = (left_width - 2.0 - 36.0 - 76.0 - 16.0 - 66.0).max(140.0);
         let name = profile_display_name(&self.settings);
-        let insights = &self.history_insights;
-        let summary = if insights.dictations == 0 {
-            "Your first dictation will show up here".to_string()
-        } else {
-            format!(
-                "{} dictations · {} words",
-                format_count(insights.dictations),
-                format_count(insights.words)
-            )
-        };
+        let first_name = name
+            .split_whitespace()
+            .next()
+            .unwrap_or("there")
+            .to_string();
         let today = crate::history::local_day(now_ms());
-        let streak = insights.streak_days(today);
-        let profile_since = match insights.first_at_ms {
-            Some(first) => format!(
-                "Dictating since {} · {} active {} · everything stays on this Mac",
-                profile_date(first),
-                insights.daily_words.len(),
-                if insights.daily_words.len() == 1 {
-                    "day"
-                } else {
-                    "days"
-                }
-            ),
-            None => "Local profile · everything stays on this Mac".to_string(),
+        let streak = self.history_insights.streak_days(today);
+        let shortcut = hotkey_binding(&self.settings, HotkeyKind::Dictation)
+            .map(|binding| binding.keycaps().join(" "))
+            .unwrap_or_else(|| "your shortcut".into());
+        let how_to = if self.settings.double_tap_lock {
+            format!(
+                "Hold {shortcut} and speak in any app. Press it twice to keep listening hands-free."
+            )
+        } else {
+            format!("Hold {shortcut} and speak in any app.")
         };
-        let hero = compact_panel()
-            .p_5()
+        let banner =
+            (!self.settings.home_tip_dismissed).then(|| self.render_home_banner(how_to, cx));
+        let meetings_card = crate::MEETINGS_ENABLED.then(|| self.render_home_meetings(cx));
+
+        // The dictations: the newest, or what the search finds in all of History.
+        let query = self.home_search.entity.read(cx).text().trim().to_string();
+        let searching = self.home_search_open && !query.is_empty();
+        let entries: Vec<HistoryEntry> = if searching {
+            self.history
+                .as_ref()
+                .map(|history| {
+                    let mut found = history.search_in_app(&query, None);
+                    found.truncate(50);
+                    found
+                })
+                .unwrap_or_default()
+        } else {
+            self.home_entries.clone()
+        };
+        let preview_hover = self.preview && std::env::var_os("HELLO_PREVIEW_HOVER").is_some();
+        let mut sections: Vec<AnyElement> = Vec::new();
+        let mut rows: Vec<AnyElement> = Vec::new();
+        let mut current_day: Option<String> = None;
+        let flush = |rows: &mut Vec<AnyElement>, sections: &mut Vec<AnyElement>| {
+            if !rows.is_empty() {
+                sections.push(
+                    plain_list()
+                        .children(std::mem::take(rows))
+                        .into_any_element(),
+                );
+            }
+        };
+        let search_toggle = div()
+            .id("home-search-toggle")
+            .size(px(26.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(6.0))
+            .cursor_pointer()
+            .hover(|button| button.bg(rgb(crate::desktop_ui::NAV_HOVER)))
+            .child(glyph(
+                if self.home_search_open {
+                    Glyph::Close
+                } else {
+                    Glyph::Search
+                },
+                15.0,
+                MUTED,
+            ))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.home_search_open = !this.home_search_open;
+                if this.home_search_open {
+                    this.home_search.entity.focus_handle(cx).focus(window);
+                } else {
+                    this.home_search
+                        .entity
+                        .update(cx, |input, cx| input.set_text("", cx));
+                }
+                cx.notify();
+            }));
+        let mut search_toggle = Some(search_toggle);
+        let mut header = |label: String, sections: &mut Vec<AnyElement>| {
+            sections.push(
+                div()
+                    .pt(px(22.0))
+                    .pb(px(10.0))
+                    .px(px(2.0))
+                    .flex()
+                    .items_center()
+                    .child(div().flex_1().child(small_caps(label)))
+                    .children(search_toggle.take())
+                    .into_any_element(),
+            );
+        };
+        if self.home_search_open {
+            header(
+                if searching {
+                    format!("{} found", entries.len())
+                } else {
+                    "Search".into()
+                },
+                &mut sections,
+            );
+            sections.push(
+                div()
+                    .pb(px(10.0))
+                    .child(self.home_search.entity.clone())
+                    .into_any_element(),
+            );
+        }
+        for (index, entry) in entries.iter().enumerate() {
+            let day = history_day_label(entry.timestamp_ms);
+            if current_day.as_deref() != Some(day.as_str()) {
+                flush(&mut rows, &mut sections);
+                if !self.home_search_open {
+                    let label = if current_day.is_none() && day == "Today" {
+                        "Today's dictations".to_string()
+                    } else {
+                        day.clone()
+                    };
+                    header(label, &mut sections);
+                } else {
+                    sections.push(small_caps_label(day.clone()));
+                }
+                current_day = Some(day);
+            }
+            rows.push(self.render_home_row(
+                entry,
+                index,
+                text_width,
+                preview_hover && index == 0,
+                rows.is_empty(),
+                cx,
+            ));
+        }
+        flush(&mut rows, &mut sections);
+        if entries.is_empty() {
+            if !self.home_search_open {
+                header("Today's dictations".into(), &mut sections);
+            }
+            sections.push(
+                plain_list()
+                    .px_4()
+                    .py(px(28.0))
+                    .flex()
+                    .justify_center()
+                    .text_size(px(13.0))
+                    .text_color(rgb(MUTED))
+                    .child(if searching {
+                        "Nothing you dictated matches."
+                    } else {
+                        "Your dictations will show up here, newest first."
+                    })
+                    .into_any_element(),
+            );
+        } else if !searching {
+            sections.push(
+                div()
+                    .id("home-see-all")
+                    .pt_3()
+                    .px(px(2.0))
+                    .text_size(px(12.5))
+                    .text_color(rgb(MUTED))
+                    .cursor_pointer()
+                    .hover(|link| link.text_color(rgb(TEXT)))
+                    .child("See all in History \u{2192}")
+                    .on_click(cx.listener(|this, _, _, cx| this.select_pane(Pane::History, cx)))
+                    .into_any_element(),
+            );
+        }
+        let stats = self.render_home_stats(streak);
+        div()
+            .id("home-scroll")
+            .size_full()
+            .overflow_y_scroll()
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .px(px(36.0))
+                    .pt(px(30.0))
+                    .pb(px(60.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_start()
+                            .gap(px(24.0))
+                            .child(
+                                div()
+                                    .w(px(left_width))
+                                    .flex_none()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .pb(px(20.0))
+                                            .text_size(px(24.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(TEXT))
+                                            .child(format!("Welcome back, {first_name}")),
+                                    )
+                                    .children(banner)
+                                    .children(meetings_card)
+                                    .children(sections),
+                            )
+                            .child(div().pt(px(56.0)).child(stats)),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// One dictation on Home: the time, the whole text, and on hover Copy and ⋯.
+    fn render_home_row(
+        &self,
+        entry: &HistoryEntry,
+        index: usize,
+        text_width: f32,
+        force_actions: bool,
+        first: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = entry.id;
+        let group: SharedString = format!("home-row-{index}").into();
+        let copied = self.home_copied == Some(id);
+        let menu_open = self.home_menu == Some(id);
+        let action_button = |key: &'static str, icon: Glyph, color: u32| {
+            div()
+                .id((key, index))
+                .size(px(30.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(7.0))
+                .cursor_pointer()
+                .hover(|button| button.bg(rgb(0x34343a)))
+                .child(glyph(icon, 16.0, color))
+        };
+        let text = entry.final_text.clone();
+        let copy = action_button(
+            "home-copy",
+            if copied { Glyph::Check } else { Glyph::Copy },
+            if copied { POSITIVE } else { TEXT_SOFT },
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            cx.stop_propagation();
+            if arboard::Clipboard::new()
+                .and_then(|mut clipboard| clipboard.set_text(text.clone()))
+                .is_ok()
+            {
+                this.home_copied = Some(id);
+                cx.notify();
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(1_600))
+                        .await;
+                    let _ = this.update(cx, |this, cx| {
+                        if this.home_copied == Some(id) {
+                            this.home_copied = None;
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            }
+        }));
+        let more = action_button("home-more", Glyph::More, TEXT_SOFT)
+            .when(menu_open, |button| button.bg(rgb(0x34343a)))
+            .on_click(cx.listener(move |this, event, _, cx| {
+                cx.stop_propagation();
+                this.home_menu = if this.home_menu == Some(id)
+                    || this.click_closed_menu(MenuKey::HomeRow(id), event)
+                {
+                    None
+                } else {
+                    Some(id)
+                };
+                cx.notify();
+            }));
+        let menu =
+            menu_open.then(|| {
+                let item = |key: &'static str, label: &'static str, danger: bool| {
+                    div()
+                        .id(key)
+                        .w_full()
+                        .px(px(10.0))
+                        .py(px(7.0))
+                        .rounded(px(7.0))
+                        .text_size(px(13.0))
+                        .text_color(rgb(if danger { NEGATIVE } else { TEXT }))
+                        .cursor_pointer()
+                        .hover(|item| item.bg(rgb(crate::desktop_ui::NAV_HOVER)))
+                        .child(label)
+                };
+                deferred(
+                div()
+                    .id("home-row-menu")
+                    .absolute()
+                    .top(px(34.0))
+                    .right_0()
+                    .w(px(190.0))
+                    .p_1()
+                    .rounded(px(10.0))
+                    .border_1()
+                    .border_color(rgba(0xffffff1f))
+                    .bg(rgb(POPOVER))
+                    .shadow_lg()
+                    .occlude()
+                    .on_mouse_down_out(cx.listener(move |this, event, _, cx| {
+                        this.note_menu_dismissed(MenuKey::HomeRow(id), event);
+                        this.home_menu = None;
+                        cx.notify();
+                    }))
+                    .child(item("home-menu-open", "Open in History", false).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.home_menu = None;
+                            this.open_history_entry(id, cx);
+                        }),
+                    ))
+                    .child(item("home-menu-dictionary", "Add to Dictionary", false).on_click(
+                        cx.listener(move |this, _, window, cx| {
+                            this.home_menu = None;
+                            this.open_history_entry(id, cx);
+                            this.add_history_entry_to_dictionary(id, window, cx);
+                        }),
+                    ))
+                    .child(item("home-menu-delete", "Delete", true).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.home_menu = None;
+                            if let Some(history) = &this.history
+                                && let Err(error) = history.delete(id)
+                            {
+                                tracing::warn!(%error, "could not delete a dictation from Home");
+                            }
+                            this.reload_home();
+                            cx.notify();
+                        },
+                    ))),
+            )
+            .with_priority(1)
+            });
+        let keep_actions = force_actions || copied || menu_open;
+        let actions = div()
+            .relative()
+            .w(px(66.0))
+            .flex_none()
+            .flex()
+            .justify_end()
+            .gap(px(2.0))
+            .when(!keep_actions, |actions| {
+                actions
+                    .invisible()
+                    .group_hover(group.clone(), |style| style.visible())
+            })
+            .child(copy)
+            .child(more)
+            .children(menu);
+        let empty = entry.final_text.trim().is_empty();
+        div()
+            .id(("home-entry", index))
+            .group(group.clone())
+            .w_full()
+            .px(px(18.0))
+            .py(px(14.0))
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .when(!first, |row| row.border_t_1().border_color(tone(LINE)))
+            .hover(|row| row.bg(rgb(crate::desktop_ui::NAV_HOVER)))
+            .when(keep_actions, |row| {
+                row.bg(rgb(crate::desktop_ui::NAV_HOVER))
+            })
+            .child(
+                div()
+                    .w(px(76.0))
+                    .flex_none()
+                    .text_size(px(13.0))
+                    .text_color(rgb(MUTED))
+                    .child(
+                        clock_time(entry.timestamp_ms)
+                            .to_lowercase()
+                            .replace(' ', ""),
+                    ),
+            )
+            .child(
+                div()
+                    .w(px(text_width))
+                    .flex_none()
+                    .text_size(px(14.5))
+                    .line_height(px(22.0))
+                    .text_color(rgb(if empty { FAINT } else { TEXT }))
+                    .child(if empty {
+                        "Nothing was heard".to_string()
+                    } else {
+                        entry.final_text.clone()
+                    }),
+            )
+            .child(actions)
+            .into_any_element()
+    }
+
+    /// The closable tip at the top of Home.
+    fn render_home_banner(&self, how_to: String, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .relative()
+            .mb(px(16.0))
+            .rounded(px(14.0))
+            .px(px(26.0))
+            .py(px(22.0))
+            .bg(linear_gradient(
+                110.0,
+                linear_color_stop(gpui::rgb(0x161214), 0.0),
+                linear_color_stop(gpui::rgb(0x7a3a2c), 1.0),
+            ))
             .flex()
             .items_center()
             .gap_4()
-            .bg(linear_gradient(
-                110.0,
-                linear_color_stop(tone(ACCENT_SURFACE), 0.0),
-                linear_color_stop(tone(SURFACE), 1.0),
-            ))
-            .child(profile_avatar(&name, 64.0))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap_1()
+                    .gap(px(6.0))
                     .child(
                         div()
-                            .truncate()
-                            .text_size(px(22.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(TEXT))
-                            .child(name),
+                            .font_family("Georgia")
+                            .text_size(px(25.0))
+                            .text_color(gpui::rgb(0xffffff))
+                            .child("Bangla and English, together"),
                     )
                     .child(
                         div()
-                            .text_size(px(12.0))
-                            .text_color(rgb(TEXT_SOFT))
-                            .child(summary),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(rgb(MUTED))
-                            .child(profile_since),
+                            .text_size(px(13.0))
+                            .line_height(px(19.0))
+                            .text_color(gpui::rgba(0xffffffcc))
+                            .child(how_to),
                     ),
             )
-            .when(streak > 0, |hero| {
-                hero.child(
+            .child(
+                div()
+                    .id("home-banner-action")
+                    .flex_none()
+                    .px(px(14.0))
+                    .py(px(8.0))
+                    .rounded(px(8.0))
+                    .bg(gpui::rgb(0xf2efe9))
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(gpui::rgb(0x111111))
+                    .cursor_pointer()
+                    .child("Set up")
+                    .on_click(cx.listener(|this, _, _, cx| this.select_pane(Pane::Settings, cx))),
+            )
+            .child(
+                div()
+                    .id("home-banner-close")
+                    .absolute()
+                    .top(px(10.0))
+                    .right(px(10.0))
+                    .size(px(22.0))
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(|button| button.bg(gpui::rgba(0xffffff26)))
+                    .child(glyph_white(Glyph::Close, 13.0))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.update_settings(cx, |settings| settings.home_tip_dismissed = true);
+                    })),
+            )
+            .into_any_element()
+    }
+
+    /// The Notetaker strip on Home: today's meetings or the last notes, and Start.
+    fn render_home_meetings(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let past = self.home_meetings_past;
+        let active = meeting::active(&self.meetings).map(|meeting| meeting.status);
+        let recording = active == Some(MeetingStatus::Recording);
+        let busy = active.is_some() && !recording || self.meeting_refresh_started_ms.is_some();
+        let segment = |key: &'static str, label: &'static str, selected: bool, value: bool| {
+            div()
+                .id(key)
+                .px(px(12.0))
+                .py(px(5.0))
+                .rounded(px(7.0))
+                .text_size(px(12.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(if selected { TEXT } else { MUTED }))
+                .when(selected, |segment| segment.bg(rgb(0x34343a)))
+                .cursor_pointer()
+                .child(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.home_meetings_past = value;
+                    cx.notify();
+                }))
+        };
+        let start = header_button(if recording {
+            "Stop notes"
+        } else if busy {
+            "Starting\u{2026}"
+        } else {
+            "Take notes"
+        })
+        .id("home-meeting-start")
+        .flex_none()
+        .on_click(cx.listener(move |this, _, _, cx| {
+            if recording {
+                this.meeting_stop_pending = true;
+                let _ = this.meeting_requests.try_send(MeetingRequest::Stop);
+                cx.notify();
+            } else if !busy {
+                this.start_meeting_notes(cx);
+            }
+        }));
+        let line = |title: String, detail: String| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(
                     div()
-                        .flex_none()
-                        .flex()
-                        .flex_col()
-                        .items_end()
-                        .gap(px(2.0))
-                        .child(
-                            div()
-                                .text_size(px(26.0))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(rgb(TEXT))
-                                .child(streak.to_string()),
-                        )
-                        .child(div().text_size(px(11.0)).text_color(rgb(MUTED)).child(
-                            if streak == 1 {
-                                "day streak"
-                            } else {
-                                "day streak"
-                            },
-                        )),
+                        .truncate()
+                        .text_size(px(13.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(TEXT))
+                        .child(title),
                 )
-            });
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(rgb(MUTED))
+                        .child(detail),
+                )
+        };
+        let mut body: Vec<AnyElement> = Vec::new();
+        if past {
+            for (index, meeting) in self.meetings.iter().take(3).cloned().enumerate() {
+                let id = meeting.id.clone();
+                body.push(
+                    div()
+                        .id(("home-past-meeting", index))
+                        .flex()
+                        .items_center()
+                        .cursor_pointer()
+                        .child(line(
+                            meeting.title.clone(),
+                            format!(
+                                "{} at {} \u{b7} {}",
+                                history_day_label(meeting.created_at_ms),
+                                clock_time(meeting.created_at_ms),
+                                meeting_length_label(meeting_duration(&meeting))
+                            ),
+                        ))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.select_pane(Pane::Meetings, cx);
+                            this.selected_meeting = Some(id.clone());
+                            this.load_selected_meeting();
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                );
+            }
+            if body.is_empty() {
+                body.push(
+                    line(
+                        "No meeting notes yet".into(),
+                        "Press Take notes when a call starts.".into(),
+                    )
+                    .into_any_element(),
+                );
+            }
+        } else if !self.settings.notetaker.use_calendar {
+            body.push(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(line(
+                        "Use your calendar".into(),
+                        "Notes get the meeting's title and who was invited.".into(),
+                    ))
+                    .child(
+                        compact_button("Turn on")
+                            .id("home-calendar-on")
+                            .flex_none()
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.set_meeting_calendar(true, cx)),
+                            ),
+                    )
+                    .into_any_element(),
+            );
+        } else {
+            let events = self.todays_events();
+            for event in events.iter().take(2) {
+                body.push(
+                    line(
+                        event.title.clone(),
+                        format!(
+                            "{} \u{2013} {}",
+                            clock_time(event.starts_at_ms),
+                            clock_time(event.ends_at_ms)
+                        ),
+                    )
+                    .into_any_element(),
+                );
+            }
+            if body.is_empty() {
+                body.push(
+                    line(
+                        "No more meetings today".into(),
+                        "Hello offers to take notes when a call starts.".into(),
+                    )
+                    .into_any_element(),
+                );
+            }
+        }
+        div()
+            .mb(px(6.0))
+            .rounded(px(PANEL_RADIUS))
+            .border_1()
+            .border_color(tone(LINE))
+            .bg(tone(SURFACE))
+            .p(px(14.0))
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex()
+                            .p(px(3.0))
+                            .gap(px(2.0))
+                            .rounded(px(9.0))
+                            .bg(rgb(0x242428))
+                            .child(segment("home-meetings-today", "Today", !past, false))
+                            .child(segment("home-meetings-past", "Past", past, true)),
+                    )
+                    .child(div().flex_1())
+                    .child(start),
+            )
+            .children(body)
+            .into_any_element()
+    }
+
+    /// The stats card on Home, numbers in a serif face like a printed page.
+    fn render_home_stats(&self, streak: usize) -> AnyElement {
+        let insights = &self.history_insights;
+        let saved = insights.minutes_saved();
+        let saved = if saved >= 60.0 {
+            format!("{} h {} min", (saved / 60.0) as u64, (saved % 60.0) as u64)
+        } else {
+            format!("{saved:.0} min")
+        };
+        let stat = |value: String, label: &'static str| {
+            div()
+                .flex()
+                .items_end()
+                .gap(px(8.0))
+                .mb(px(8.0))
+                .child(
+                    div()
+                        .font_family("Georgia")
+                        .text_size(px(27.0))
+                        .text_color(rgb(TEXT))
+                        .child(value),
+                )
+                .child(
+                    div()
+                        .pb(px(4.0))
+                        .text_size(px(13.5))
+                        .text_color(rgb(TEXT_SOFT))
+                        .child(label),
+                )
+        };
+        div()
+            .w(px(250.0))
+            .flex_none()
+            .rounded(px(PANEL_RADIUS))
+            .border_1()
+            .border_color(tone(LINE))
+            .bg(tone(SURFACE))
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .px(px(22.0))
+                    .pt(px(20.0))
+                    .pb(px(12.0))
+                    .child(stat(format_count(insights.words), "total words"))
+                    .child(stat(
+                        insights
+                            .words_per_minute()
+                            .map_or_else(|| "\u{2014}".to_string(), |wpm| format!("{wpm:.0}")),
+                        "wpm",
+                    ))
+                    .child(stat(streak.to_string(), "day streak")),
+            )
+            .child(div().h(px(1.0)).bg(tone(LINE)))
+            .child(
+                div()
+                    .px(px(22.0))
+                    .py(px(16.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .text_size(px(13.5))
+                            .text_color(rgb(TEXT))
+                            .child(format!("About {saved} saved")),
+                    )
+                    .child(div().text_size(px(12.5)).line_height(px(18.0)).text_color(rgb(MUTED)).child(
+                        "No word limit and no account. Speech, AI polish and history stay on this Mac.",
+                    )),
+            )
+            .into_any_element()
+    }
+
+    /// Insights: plain stat cards, then the details.
+    fn render_profile(&mut self) -> AnyElement {
+        let insights = &self.history_insights;
+        let today = crate::history::local_day(now_ms());
+        let streak = insights.streak_days(today);
+        let speed = insights.words_per_minute();
+        let times_typing = speed.map(|wpm| wpm / crate::history::TYPING_WORDS_PER_MINUTE);
+        let bangla = insights.bangla_share();
+        let english = if insights.words == 0 {
+            0.0
+        } else {
+            1.0 - bangla
+        };
+        let speed_card = stat_card(
+            speed.map_or_else(|| "\u{2014}".to_string(), |wpm| format!("{wpm:.0}")),
+            "Words per minute",
+        )
+        .child(
+            div()
+                .mt_3()
+                .text_size(px(12.0))
+                .text_color(rgb(MUTED))
+                .child(match times_typing {
+                    Some(times) if times >= 1.1 => {
+                        format!("About {times:.1}× your typing speed")
+                    }
+                    _ => "Measured from your dictations".to_string(),
+                }),
+        );
+        let fixes_card = stat_card(format_count(insights.polished), "Fixed by AI polish").child(
+            div()
+                .mt_3()
+                .text_size(px(12.0))
+                .text_color(rgb(MUTED))
+                .child(if insights.polished == 0 {
+                    "Turn on AI polish to tidy dictations on this Mac.".to_string()
+                } else {
+                    format!(
+                        "{:.0}% of your dictations were tidied before they were pasted.",
+                        insights.polished as f32 * 100.0 / insights.dictations.max(1) as f32
+                    )
+                }),
+        );
+        let words_card = stat_card(format_count(insights.words), "Words dictated")
+            .child(
+                div()
+                    .mt_3()
+                    .h(px(8.0))
+                    .w_full()
+                    .flex()
+                    .rounded_full()
+                    .overflow_hidden()
+                    .bg(rgb(0x2a2a2f))
+                    .when(english > 0.0, |bar| {
+                        bar.child(div().h_full().w(relative(english)).bg(rgb(ACCENT)))
+                    })
+                    .when(bangla > 0.0, |bar| {
+                        bar.child(div().h_full().w(relative(bangla)).bg(rgb(POSITIVE)))
+                    }),
+            )
+            .child(
+                div()
+                    .mt_2()
+                    .text_size(px(12.0))
+                    .text_color(rgb(MUTED))
+                    .child(format!(
+                        "English {:.0}% · বাংলা {:.0}%",
+                        english * 100.0,
+                        bangla * 100.0
+                    )),
+            );
+        let kinds = insights.app_kinds();
+        let kinds_total: usize = kinds.iter().map(|(_, count)| count).sum::<usize>().max(1);
+        let apps_count = insights.applications.len();
+        let kinds_card = compact_panel()
+            .p_4()
+            .flex_1()
+            .min_w_0()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .mb_2()
+                    .child(
+                        div()
+                            .text_size(px(15.0))
+                            .font_weight(FontWeight::BOLD)
+                            .child("Where you dictate"),
+                    )
+                    .child(small_caps(format!(
+                        "{apps_count} {}",
+                        if apps_count == 1 { "app" } else { "apps" }
+                    ))),
+            )
+            .when(kinds.is_empty(), |card| {
+                card.child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(rgb(MUTED))
+                        .child("Dictate into a few apps and you'll see where Hello helps most."),
+                )
+            })
+            .children(kinds.into_iter().map(|(kind, count)| {
+                bar_row(kind.label().to_string(), count as f32 / kinds_total as f32)
+            }));
+        let streak_card = compact_panel()
+            .p_4()
+            .w(px(272.0))
+            .flex_none()
+            .child(
+                div()
+                    .text_size(px(15.0))
+                    .font_weight(FontWeight::BOLD)
+                    .child(format!(
+                        "{streak} day {}",
+                        if streak == 1 { "streak" } else { "streak" }
+                    )),
+            )
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(rgb(MUTED))
+                    .child(format!("Longest: {} days", insights.longest_streak())),
+            )
+            .child(div().mt_3().child(streak_grid(insights, today, 16, 11.0)));
         let meeting_count = self.meetings.len();
         let meeting_ms: u64 = self.meetings.iter().map(meeting_duration).sum();
         let voices = crate::speakers::load_voices().len();
-        let (languages, languages_label) = if self.settings.multilingual.enabled {
-            ("EN + BN".to_string(), "English and Bangla")
-        } else {
-            (
-                language_name(&self.settings.transcription.language).to_string(),
-                "Dictation language",
+        div()
+            .id("profile-scroll")
+            .size_full()
+            .overflow_y_scroll()
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .px(px(36.0))
+                    .pt(px(30.0))
+                    .pb(px(60.0))
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(px(1040.0))
+                            .flex()
+                            .flex_col()
+                            .child(page_title("Insights".to_string()))
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap(px(14.0))
+                                    .child(speed_card)
+                                    .child(fixes_card)
+                                    .child(words_card),
+                            )
+                            .child(
+                                div()
+                                    .mt(px(14.0))
+                                    .flex()
+                                    .items_start()
+                                    .gap(px(14.0))
+                                    .child(kinds_card)
+                                    .child(streak_card),
+                            )
+                            .child(settings_section_label("LAST 14 DAYS"))
+                            .child(render_daily_words(insights, today))
+                            .child(settings_section_label("TOP APPS"))
+                            .child(render_top_apps(insights))
+                            .child(settings_section_label("MORE"))
+                            .child(render_profile_tiles(&[
+                                (
+                                    Glyph::Text,
+                                    TINT_GRAY,
+                                    "Words today",
+                                    format_count(insights.words_on(today)),
+                                ),
+                                (
+                                    Glyph::Text,
+                                    TINT_GRAY,
+                                    "Words per dictation",
+                                    format_count(insights.words / insights.dictations.max(1)),
+                                ),
+                                (
+                                    Glyph::Text,
+                                    TINT_GRAY,
+                                    "Meeting notes",
+                                    format_count(meeting_count),
+                                ),
+                                (
+                                    Glyph::Text,
+                                    TINT_GRAY,
+                                    "In meetings",
+                                    meeting_length_label(meeting_ms),
+                                ),
+                                (Glyph::Text, TINT_GRAY, "Voices known", format_count(voices)),
+                            ]))
+                            .child(settings_section_label("MILESTONES"))
+                            .child(render_milestones(insights.words))
+                            .child(
+                                div()
+                                    .mt_4()
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(FAINT))
+                                    .child("Counted from your history on this Mac. Nothing is sent anywhere."),
+                            ),
+                    ),
             )
-        };
+            .into_any_element()
+    }
+
+    /// Account, in the Settings sheet: the name Hello greets you with and the version.
+    fn render_account(&mut self) -> AnyElement {
+        let name = profile_display_name(&self.settings);
         settings_pane_titled(
-            "Profile",
-            "profile-scroll",
+            "Account",
+            "account-scroll",
             div()
                 .pt_2()
-                .child(hero)
-                .child(settings_section_label("DETAILS"))
+                .child(
+                    compact_panel()
+                        .p_4()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .child(profile_avatar(&name, 44.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(15.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(TEXT))
+                                        .child(name),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(rgb(MUTED))
+                                        .child("No account needed. Everything stays on this Mac."),
+                                ),
+                        ),
+                )
+                .child(settings_section_label("PROFILE"))
                 .child(
                     settings_panel().child(
                         settings_row(
                             "Display name",
-                            "Shown in the sidebar. Leave empty to use your Mac account name",
+                            "Used in the greeting on Home. Leave empty to use your Mac account name",
                             div()
                                 .w(px(260.0))
                                 .flex_none()
@@ -3579,65 +5314,7 @@ impl AppWindow {
                         )
                         .border_b_0(),
                     ),
-                )
-                .child(settings_section_label("YOUR DICTATION"))
-                .child(render_history_insights(insights))
-                .child(div().h(px(12.0)))
-                .child(render_profile_tiles(&[
-                    (
-                        Glyph::Bolt,
-                        TINT_PINK,
-                        "Today",
-                        format!("{} words", format_count(insights.words_on(today))),
-                    ),
-                    (
-                        Glyph::Layers,
-                        TINT_TEAL,
-                        "Last 7 days",
-                        format!(
-                            "{} words",
-                            format_count((0..7).map(|back| insights.words_on(today - back)).sum())
-                        ),
-                    ),
-                    (
-                        Glyph::Text,
-                        TINT_INDIGO,
-                        "Per dictation",
-                        format!(
-                            "{} words",
-                            format_count(insights.words / insights.dictations.max(1))
-                        ),
-                    ),
-                    (
-                        Glyph::Pencil,
-                        TINT_ORANGE,
-                        "Longest",
-                        format!("{} words", format_count(insights.longest_words)),
-                    ),
-                ]))
-                .child(settings_section_label("LAST 14 DAYS"))
-                .child(render_daily_words(insights, today))
-                .child(settings_section_label("WHERE YOU DICTATE"))
-                .child(render_top_apps(insights))
-                .child(settings_section_label("MEETINGS & LANGUAGES"))
-                .child(render_profile_tiles(&[
-                    (
-                        Glyph::People,
-                        TINT_PURPLE,
-                        "Meeting notes",
-                        format_count(meeting_count),
-                    ),
-                    (
-                        Glyph::Clock,
-                        TINT_GREEN,
-                        "In meetings",
-                        meeting_length_label(meeting_ms),
-                    ),
-                    (Glyph::Mic, TINT_BLUE, "Voices known", format_count(voices)),
-                    (Glyph::Globe, TINT_ORANGE, languages_label, languages),
-                ]))
-                .child(settings_section_label("MILESTONES"))
-                .child(render_milestones(insights.words)),
+                ),
         )
     }
 
@@ -3742,6 +5419,7 @@ impl AppWindow {
                             .id(match kind {
                                 HotkeyKind::Dictation => "cancel-dictation-hotkey-capture",
                                 HotkeyKind::PasteLast => "cancel-paste-last-hotkey-capture",
+                                HotkeyKind::MeetingNotes => "cancel-meeting-hotkey-capture",
                             })
                             .h(px(26.0))
                             .ml_1()
@@ -3794,6 +5472,7 @@ impl AppWindow {
             .id(match kind {
                 HotkeyKind::Dictation => "dictation-hotkey-control",
                 HotkeyKind::PasteLast => "paste-last-hotkey-control",
+                HotkeyKind::MeetingNotes => "meeting-hotkey-control",
             })
             .track_focus(&self.hotkey_focus)
             .w(px(control_width))
@@ -3899,6 +5578,96 @@ impl AppWindow {
             .child(side_selector)
             .child(hotkey)
             .into_any_element()
+    }
+
+    /// A shortcut row's description, with a line naming anything else that uses the keys.
+    fn shortcut_description(&self, kind: HotkeyKind, description: &'static str) -> AnyElement {
+        let clashes = &self.shortcut_clashes[hotkey_kind_index(kind)];
+        let testing = matches!(self.shortcut_test_running, Some((active, _)) if active == kind);
+        let test_line = if testing {
+            Some((
+                "Press the shortcut now. Hello listens for a few seconds and does nothing with it.",
+                rgb(TEXT_SOFT),
+            ))
+        } else {
+            match self.shortcut_test_results[hotkey_kind_index(kind)] {
+                Some(true) => Some(("Hello got these keys.", rgb(crate::desktop_ui::POSITIVE))),
+                Some(false) => Some((
+                    "Hello didn't get these keys. macOS or another app may take them first.",
+                    rgb(crate::desktop_ui::TINT_ORANGE),
+                )),
+                None => None,
+            }
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(description)
+            .children(shortcut_clash_lines(clashes).into_iter().map(|line| {
+                div()
+                    .text_size(px(11.5))
+                    .text_color(rgb(crate::desktop_ui::TINT_ORANGE))
+                    .child(line)
+            }))
+            .children(
+                test_line
+                    .map(|(line, color)| div().text_size(px(11.5)).text_color(color).child(line)),
+            )
+            .into_any_element()
+    }
+
+    /// The Test button beside a shortcut.
+    fn shortcut_test_button(&self, kind: HotkeyKind, cx: &mut Context<Self>) -> AnyElement {
+        let testing = matches!(self.shortcut_test_running, Some((active, _)) if active == kind);
+        canvas_button()
+            .id(match kind {
+                HotkeyKind::Dictation => "test-dictation-hotkey",
+                HotkeyKind::PasteLast => "test-paste-last-hotkey",
+                HotkeyKind::MeetingNotes => "test-meeting-hotkey",
+            })
+            .h(px(32.0))
+            .px_2p5()
+            .flex()
+            .items_center()
+            .text_size(px(11.0))
+            .text_color(rgb(MUTED))
+            .child(if testing { "Listening\u{2026}" } else { "Test" })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.start_shortcut_test(kind, cx);
+            }))
+            .into_any_element()
+    }
+
+    fn start_shortcut_test(&mut self, kind: HotkeyKind, cx: &mut Context<Self>) {
+        let Some(binding) = hotkey_binding(&self.settings, kind).cloned() else {
+            return;
+        };
+        self.cancel_hotkey_capture(cx);
+        if !self.preview {
+            crate::app_settings::start_shortcut_test(binding.runtime());
+        }
+        self.shortcut_test_running = Some((kind, Instant::now()));
+        self.shortcut_test_results[hotkey_kind_index(kind)] = None;
+        // Drawing the page keeps asking for frames until the test ends.
+        cx.notify();
+    }
+
+    /// Ends a running test when Hello heard the keys or the time ran out.
+    fn poll_shortcut_test(&mut self, window: &mut Window) {
+        let Some((kind, started)) = self.shortcut_test_running else {
+            return;
+        };
+        let heard = !self.preview && crate::app_settings::shortcut_test_heard();
+        if heard || started.elapsed() >= crate::app_settings::SHORTCUT_TEST_DURATION {
+            if !self.preview {
+                crate::app_settings::stop_shortcut_test();
+            }
+            self.shortcut_test_running = None;
+            self.shortcut_test_results[hotkey_kind_index(kind)] = Some(heard);
+        } else {
+            window.request_animation_frame();
+        }
     }
 
     fn begin_hotkey_capture(
@@ -4034,8 +5803,8 @@ impl AppWindow {
             HotkeyCaptureState::Listening { kind, .. } => kind,
             HotkeyCaptureState::Idle | HotkeyCaptureState::Saved { .. } => return,
         };
-        if hotkey_binding_conflicts(&self.settings, kind, &binding) {
-            self.set_hotkey_capture_message("Already in use", cx);
+        if let Some(used_by) = hotkey_binding_conflicts(&self.settings, kind, &binding) {
+            self.set_hotkey_capture_message(used_by, cx);
             return;
         }
         let keycap_count = binding.keycaps().len();
@@ -4248,7 +6017,8 @@ impl AppWindow {
                     this.microphone_picker_error = None;
                 }
             }),
-            cx.listener(|this, _, _, cx| {
+            cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                this.note_menu_dismissed(MenuKey::Microphone, event);
                 this.microphone_picker_open = false;
                 this.microphone_picker_error = None;
                 cx.notify();
@@ -4411,11 +6181,14 @@ impl AppWindow {
     }
 
     fn render_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.poll_shortcut_test(window);
         let languages = self.render_languages(window, cx);
         let polish = self.render_polish(window, cx);
         let permission_warnings = self.render_permission_warnings(cx);
         let hotkey_control = self.render_hotkey_setting_control(HotkeyKind::Dictation, window, cx);
         let paste_last_control = self.render_hotkey_control(HotkeyKind::PasteLast, window, cx);
+        let meeting_hotkey_control =
+            self.render_hotkey_control(HotkeyKind::MeetingNotes, window, cx);
         let transcription_model = definition(self.settings.transcription.model);
         let transcription_label = format!(
             "{} · {}",
@@ -4634,8 +6407,10 @@ impl AppWindow {
                                             .child(
                                                 disclosure_button(microphone_label)
                                                     .id("microphone-setting")
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.toggle_microphone_picker(cx)
+                                                    .on_click(cx.listener(|this, event, _, cx| {
+                                                        if !this.click_closed_menu(MenuKey::Microphone, event) {
+                                                            this.toggle_microphone_picker(cx)
+                                                        }
                                                     })),
                                             )
                                             .children(microphone_picker.map(deferred)),
@@ -4664,8 +6439,13 @@ impl AppWindow {
                                     .child(
                                         settings_row(
                                             "Dictation shortcut",
-                                            "Hold to dictate, release to transcribe",
-                                            hotkey_control,
+                                            self.shortcut_description(HotkeyKind::Dictation, "Hold to dictate, release to transcribe"),
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .child(hotkey_control)
+                                                .child(self.shortcut_test_button(HotkeyKind::Dictation, cx)),
                                         )
                                         .id("dictation-hotkey-setting"),
                                     )
@@ -4702,12 +6482,15 @@ impl AppWindow {
                                     .child(
                                         settings_row(
                                             "Paste last dictation",
-                                            "Re-paste the most recent dictation",
+                                            self.shortcut_description(HotkeyKind::PasteLast, "Re-paste the most recent dictation"),
                                             div()
                                                 .flex()
                                                 .items_center()
                                                 .gap_2()
                                                 .child(paste_last_control)
+                                                .when(self.settings.paste_last_hotkey.is_some(), |row| {
+                                                    row.child(self.shortcut_test_button(HotkeyKind::PasteLast, cx))
+                                                })
                                                 .when(self.settings.paste_last_hotkey.is_some(), |row| {
                                                     row.child(
                                                         canvas_button()
@@ -4723,8 +6506,37 @@ impl AppWindow {
                                                     )
                                                 }),
                                         )
-                                        .border_b_0()
                                         .id("paste-last-hotkey-setting"),
+                                    )
+                                    .child(
+                                        settings_row(
+                                            "Meeting notes",
+                                            self.shortcut_description(HotkeyKind::MeetingNotes, "Start taking notes, or stop and save them"),
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .child(meeting_hotkey_control)
+                                                .when(self.settings.meeting_notes_hotkey.is_some(), |row| {
+                                                    row.child(self.shortcut_test_button(HotkeyKind::MeetingNotes, cx))
+                                                })
+                                                .when(self.settings.meeting_notes_hotkey.is_some(), |row| {
+                                                    row.child(
+                                                        canvas_button()
+                                                            .id("disable-meeting-hotkey")
+                                                            .h(px(32.0))
+                                                            .px_2p5()
+                                                            .text_size(px(11.0))
+                                                            .text_color(rgb(MUTED))
+                                                            .child("Clear")
+                                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                                this.update_settings(cx, |settings| settings.meeting_notes_hotkey = None);
+                                                            })),
+                                                    )
+                                                }),
+                                        )
+                                        .border_b_0()
+                                        .id("meeting-hotkey-setting"),
                                     )
                             )
                             .child(settings_section_label("BEHAVIOR"))
@@ -4755,6 +6567,37 @@ impl AppWindow {
                                 settings_panel()
                                     .children(smart_editing_rows)
                                     .child(bangla_digits_row),
+                            )
+                            .child(settings_section_label("LEARNING"))
+                            .child(
+                                settings_panel()
+                                    .child(
+                                        settings_row(
+                                            "Learn from your fixes",
+                                            "When you correct a name right after dictating it, Hello adds it to your dictionary. It reads only the field you dictated into.",
+                                            toggle(if self.settings.learn_from_edits { 1.0 } else { 0.0 }),
+                                        )
+                                        .id("learn-from-edits-setting")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.update_settings(cx, |settings| {
+                                                settings.learn_from_edits = !settings.learn_from_edits
+                                            });
+                                        })),
+                                    )
+                                    .child(
+                                        settings_row(
+                                            "Names on screen",
+                                            "While you dictate, Hello reads the names in the front window so it spells them right. Read on this Mac and forgotten after.",
+                                            toggle(if self.settings.screen_names { 1.0 } else { 0.0 }),
+                                        )
+                                        .id("screen-names-setting")
+                                        .border_b_0()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.update_settings(cx, |settings| {
+                                                settings.screen_names = !settings.screen_names
+                                            });
+                                        })),
+                                    ),
                             )
                             .child(settings_section_label("AI POLISH"))
                             .child(polish),
@@ -4912,7 +6755,7 @@ impl AppWindow {
                     settings_panel().child(
                         settings_row(
                             "Hello",
-                            "Free, private dictation and meeting notes. Everything stays on your Mac.",
+                            "Free, private dictation and meeting notes from Minute Campus. Everything stays on your Mac.",
                             div()
                                 .flex()
                                 .items_center()
@@ -5633,6 +7476,68 @@ impl AppWindow {
                         }))
                 },
             ));
+        let kind_widths = [74.0, 74.0, 72.0];
+        let kind_control =
+            |id: &'static str,
+             current: crate::polish::PolishStyle,
+             set: fn(&mut crate::polish::KindStyles, crate::polish::PolishStyle)| {
+                let selected = crate::polish::KindStyles::CHOICES
+                    .iter()
+                    .position(|style| *style == current)
+                    .unwrap_or(1);
+                sliding_segmented_control(selected as f32, &kind_widths)
+                    .id(id)
+                    .children(
+                        crate::polish::KindStyles::CHOICES
+                            .into_iter()
+                            .enumerate()
+                            .map(|(index, style)| {
+                                sliding_segmented_item(kind_widths[index], style == current)
+                                    .id((id, index))
+                                    .child(style.label())
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.update_settings(cx, |settings| {
+                                            set(&mut settings.polish.kinds, style)
+                                        });
+                                    }))
+                            }),
+                    )
+            };
+        let chat_control = kind_control("polish-kind-chat", polish.kinds.chat, |kinds, style| {
+            kinds.chat = style
+        });
+        let email_control =
+            kind_control("polish-kind-email", polish.kinds.email, |kinds, style| {
+                kinds.email = style
+            });
+        let other_control =
+            kind_control("polish-kind-other", polish.kinds.other, |kinds, style| {
+                kinds.other = style
+            });
+        let ready_position = self.polish_ready_spring.render_position(window);
+        let ready_widths = [92.0, 66.0, 70.0];
+        let ready_control = sliding_segmented_control(ready_position, &ready_widths)
+            .id("polish-keep-ready")
+            .children(
+                crate::polish::PolishKeepReady::ALL
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, keep)| {
+                        sliding_segmented_item(ready_widths[index], polish.keep_ready == keep)
+                            .id(("polish-keep-ready", index))
+                            .child(keep.label())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if this.settings.polish.keep_ready == keep {
+                                    return;
+                                }
+                                if this.update_settings(cx, |settings| {
+                                    settings.polish.keep_ready = keep
+                                }) {
+                                    this.polish_ready_spring.set_target(index as f32);
+                                }
+                            }))
+                    }),
+            );
         settings_panel()
             .child(
                 settings_row(
@@ -5652,14 +7557,37 @@ impl AppWindow {
                     .child(settings_row("AI model", model_detail, model_control))
                     .child(settings_row(
                         "Style",
-                        "Automatic picks one from the app: casual for chats, formal for email, direct for AI assistants",
+                        "Automatic picks one from the app. AI assistants and code editors always get the direct style",
                         style_control,
+                    ))
+                    .when(polish.style == crate::polish::PolishStyle::Automatic, |panel| {
+                        panel
+                            .child(settings_row(
+                                "In chat apps",
+                                "WhatsApp, Slack, Messages, Telegram, Discord",
+                                chat_control,
+                            ))
+                            .child(settings_row(
+                                "In email",
+                                "Mail, Outlook, Gmail, Spark",
+                                email_control,
+                            ))
+                            .child(settings_row(
+                                "Everywhere else",
+                                "Documents, notes and the rest",
+                                other_control,
+                            ))
+                    })
+                    .child(settings_row(
+                        "Polish dictations",
+                        "Longer ones wait about 1 second more per 30 words before pasting",
+                        length_control,
                     ))
                     .child(
                         settings_row(
-                            "Polish dictations",
-                            "Longer ones wait about 1 second more per 30 words before pasting",
-                            length_control,
+                            "Keep the AI ready",
+                            "After this long unused, the AI unloads and the next dictation waits about 2 seconds for it. Always keeps about 3 GB of memory in use.",
+                            ready_control,
                         )
                         .border_b_0(),
                     )
@@ -7208,17 +9136,284 @@ impl AppWindow {
         cx.notify();
     }
 
+    fn meeting_search_input(cx: &mut Context<Self>) -> ProcessingInput {
+        let entity = cx.new(|cx| TextInput::picker(cx, "Search notes", ""));
+        let changed = cx.subscribe(&entity, |_, _, _: &TextChanged, cx| cx.notify());
+        ProcessingInput {
+            entity,
+            _subscriptions: vec![changed],
+        }
+    }
+
+    fn meeting_ask_input(cx: &mut Context<Self>) -> ProcessingInput {
+        let entity = cx.new(|cx| TextInput::new(cx, "Ask about this meeting", ""));
+        let submitted = cx.subscribe(&entity, |this, _, _: &TextSubmitted, cx| {
+            this.ask_about_meeting(cx);
+        });
+        ProcessingInput {
+            entity,
+            _subscriptions: vec![submitted],
+        }
+    }
+
+    /// The selected meeting's transcript as "Name: words" lines, the form the model reads.
+    fn meeting_transcript_text(&self) -> Option<String> {
+        let MeetingTranscript::Loaded(lines) = &self.meeting_transcript else {
+            return None;
+        };
+        let text: String = lines
+            .iter()
+            .map(|line| format!("{}: {}\n", line.name, line.text))
+            .collect();
+        (!text.trim().is_empty()).then_some(text)
+    }
+
+    /// The saved summary of a meeting, read from disk the first time.
+    fn meeting_summary_for(&mut self, id: &str) -> Option<MeetingSummary> {
+        self.meeting_summaries
+            .entry(id.to_string())
+            .or_insert_with(|| crate::meeting_summary::load(id))
+            .clone()
+    }
+
+    fn summarize_meeting(&mut self, cx: &mut Context<Self>) {
+        if self.meeting_summary_job.is_some() {
+            return;
+        }
+        let Some(id) = self.selected_meeting.clone() else {
+            return;
+        };
+        let Some(transcript) = self.meeting_transcript_text() else {
+            self.meeting_summary_error =
+                Some((id, "This meeting has no transcript to summarize.".into()));
+            cx.notify();
+            return;
+        };
+        self.start_meeting_summary(id, transcript);
+        cx.notify();
+    }
+
+    /// Writes the summary of a meeting that just finished, when the AI model is on and
+    /// the meeting has something to summarize.
+    fn auto_summarize(&mut self, id: String) {
+        if self.preview
+            || self.meeting_summary_job.is_some()
+            || !crate::polish::ready()
+            || self.meeting_summary_for(&id).is_some()
+        {
+            return;
+        }
+        let Some(transcript) = meeting::show(&id)
+            .ok()
+            .map(|markdown| transcript_from_markdown(&markdown))
+            .filter(|text| text.split_whitespace().count() >= 30)
+        else {
+            return;
+        };
+        tracing::info!(meeting = id, "writing the summary of finished notes");
+        self.start_meeting_summary(id, transcript);
+    }
+
+    fn start_meeting_summary(&mut self, id: String, transcript: String) {
+        self.meeting_summary_error = None;
+        let (sender, receiver) = sync_channel(1);
+        let job_id = id.clone();
+        thread::spawn(move || {
+            let result = crate::meeting_summary::summarize(&transcript).and_then(|summary| {
+                crate::meeting_summary::save(&job_id, &summary)
+                    .map(|()| summary)
+                    .map_err(|error| format!("Could not save the summary: {error}"))
+            });
+            let _ = sender.send(result);
+        });
+        self.meeting_summary_job = Some((id, receiver));
+    }
+
+    fn ask_about_meeting(&mut self, cx: &mut Context<Self>) {
+        let question = self.meeting_ask.entity.read(cx).text().trim().to_string();
+        if question.is_empty() || self.meeting_ask_job.is_some() {
+            return;
+        }
+        let Some(id) = self.selected_meeting.clone() else {
+            return;
+        };
+        let Some(transcript) = self.meeting_transcript_text() else {
+            return;
+        };
+        if self.meeting_chat_id.as_deref() != Some(id.as_str()) {
+            self.meeting_chat.clear();
+            self.meeting_chat_id = Some(id);
+        }
+        self.meeting_chat.push(MeetingQuestion {
+            question: question.clone(),
+            answer: None,
+        });
+        self.meeting_ask
+            .entity
+            .update(cx, |input, cx| input.set_text("", cx));
+        let (sender, receiver) = sync_channel(1);
+        thread::spawn(move || {
+            let _ = sender.send(crate::meeting_summary::ask(&question, &transcript));
+        });
+        self.meeting_ask_job = Some(receiver);
+        self.meeting_tab = MeetingTab::Summary;
+        // The question goes under the summary: bring it into view.
+        self.meeting_summary_scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
+    /// Picks up finished summaries and answers. True when something changed.
+    fn poll_meeting_ai(&mut self) -> bool {
+        let mut changed = false;
+        if let Some((id, receiver)) = &self.meeting_summary_job {
+            let result = match receiver.try_recv() {
+                Ok(result) => Some(result),
+                Err(std::sync::mpsc::TryRecvError::Empty) => None,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    Some(Err("The summary stopped unexpectedly.".to_string()))
+                }
+            };
+            if let Some(result) = result {
+                let id = id.clone();
+                self.meeting_summary_job = None;
+                changed = true;
+                match result {
+                    Ok(summary) => {
+                        let untitled = self.meetings.iter().any(|meeting| {
+                            meeting.id == id && meeting::has_default_title(&meeting.title)
+                        });
+                        if untitled && !summary.title.trim().is_empty() {
+                            if let Err(error) = meeting::rename(&id, &summary.title) {
+                                tracing::warn!(%error, meeting = id, "could not rename meeting");
+                            }
+                            self.reload_meetings();
+                        }
+                        self.meeting_summaries.insert(id, Some(summary));
+                    }
+                    Err(error) => self.meeting_summary_error = Some((id, error)),
+                }
+            }
+        }
+        if let Some(receiver) = &self.meeting_ask_job {
+            let result = match receiver.try_recv() {
+                Ok(result) => Some(result),
+                Err(std::sync::mpsc::TryRecvError::Empty) => None,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    Some(Err("The answer stopped unexpectedly.".to_string()))
+                }
+            };
+            if let Some(result) = result {
+                self.meeting_ask_job = None;
+                if let Some(last) = self.meeting_chat.last_mut() {
+                    last.answer = Some(result);
+                }
+                self.meeting_summary_scroll.scroll_to_bottom();
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Writes the meeting (summary, to-dos, your notes, transcript) as Markdown into
+    /// Downloads and shows it in Finder.
+    fn export_meeting(&mut self, id: String, cx: &mut Context<Self>) {
+        let result = (|| -> std::result::Result<String, String> {
+            let meeting = self
+                .meetings
+                .iter()
+                .find(|meeting| meeting.id == id)
+                .ok_or("The meeting is gone.")?
+                .clone();
+            let transcript = meeting::show(&id).map_err(|error| error.to_string())?;
+            let summary = self.meeting_summary_for(&id);
+            let notes = meeting::read_notes(&id);
+            let markdown = meeting_markdown(&meeting, summary.as_ref(), &notes, &transcript);
+            let downloads = std::env::var_os("HOME")
+                .map(|home| std::path::PathBuf::from(home).join("Downloads"))
+                .ok_or("Could not find your Downloads folder.")?;
+            let name = export_file_name(&meeting.title, meeting.created_at_ms);
+            let mut path = downloads.join(format!("{name}.md"));
+            let mut copy = 2;
+            while path.exists() {
+                path = downloads.join(format!("{name} {copy}.md"));
+                copy += 1;
+            }
+            std::fs::write(&path, markdown).map_err(|error| error.to_string())?;
+            let _ = ProcessCommand::new("/usr/bin/open")
+                .arg("-R")
+                .arg(&path)
+                .spawn();
+            Ok(path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default())
+        })();
+        if let Err(error) = &result {
+            tracing::warn!(%error, meeting = id, "could not export meeting");
+        }
+        self.meeting_exported = Some((id, result));
+        cx.notify();
+    }
+
+    /// True when the meeting matches every word of the search.
+    fn meeting_matches_search(&mut self, meeting: &MeetingManifest, query: &str) -> bool {
+        if query.is_empty() {
+            return true;
+        }
+        let summary = self.meeting_summary_for(&meeting.id);
+        let text = self
+            .meeting_search_text
+            .entry(meeting.id.clone())
+            .or_insert_with(|| {
+                meeting::show(&meeting.id)
+                    .unwrap_or_default()
+                    .to_lowercase()
+            });
+        let mut haystack = format!(
+            "{} {} {}",
+            meeting.title.to_lowercase(),
+            meeting
+                .details
+                .as_ref()
+                .and_then(|details| details.platform.as_deref())
+                .unwrap_or("")
+                .to_lowercase(),
+            text
+        );
+        if let Some(summary) = summary {
+            for line in summary.points.iter().chain(&summary.todos) {
+                haystack.push(' ');
+                haystack.push_str(&line.to_lowercase());
+            }
+        }
+        query
+            .split_whitespace()
+            .all(|word| haystack.contains(&word.to_lowercase()))
+    }
+
+    /// Today's remaining calendar events, read again at most once a minute.
+    fn todays_events(&mut self) -> Vec<crate::calendar::CalendarEvent> {
+        if !self.settings.notetaker.use_calendar || self.preview {
+            return Vec::new();
+        }
+        let now = now_ms();
+        if now.saturating_sub(self.meeting_today.0) > 60_000 {
+            self.meeting_today = (now, crate::calendar::rest_of_today(now));
+        }
+        self.meeting_today
+            .1
+            .iter()
+            .filter(|event| event.ends_at_ms > now)
+            .cloned()
+            .collect()
+    }
+
     fn render_meetings(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if self.screen_capture_allowed.is_none() && !self.preview {
             self.screen_capture_allowed = Some(screen_capture_allowed());
         }
         self.sync_meeting_notes(cx);
         let active_status = meeting::active(&self.meetings).map(|meeting| meeting.status);
-        let busy_chip = |label: &'static str| {
-            icon_chip(glyph(Glyph::Clock, 12.0, 0x98989d), label)
-                .h(px(30.0))
-                .into_any_element()
-        };
         let action = match active_status {
             _ if self.meeting_stop_pending => busy_chip("Saving notes…"),
             Some(MeetingStatus::Transcribing) => busy_chip("Saving notes…"),
@@ -7248,9 +9443,22 @@ impl AppWindow {
                 .into_any_element(),
         };
 
+        let query = self
+            .meeting_search
+            .entity
+            .read(cx)
+            .text()
+            .trim()
+            .to_string();
+        let mut shown: Vec<MeetingManifest> = Vec::new();
+        for meeting in self.meetings.clone() {
+            if self.meeting_matches_search(&meeting, &query) {
+                shown.push(meeting);
+            }
+        }
         let mut rows: Vec<AnyElement> = Vec::new();
         let mut current_day: Option<String> = None;
-        for (index, meeting) in self.meetings.iter().enumerate() {
+        for (index, meeting) in shown.iter().enumerate() {
             let day = history_day_label(meeting.created_at_ms);
             if current_day.as_deref() != Some(day.as_str()) {
                 rows.push(group_heading(day.clone(), None).into_any_element());
@@ -7278,13 +9486,67 @@ impl AppWindow {
                 meta.push_str(" · ");
                 meta.push_str(platform);
             }
-            if meeting.status != MeetingStatus::Complete {
+            if matches!(
+                meeting.status,
+                MeetingStatus::Failed | MeetingStatus::Interrupted
+            ) {
+                // Say why instead of a 0 s length nobody can act on.
+                meta = format!(
+                    "{} · {}",
+                    clock_time(meeting.created_at_ms),
+                    meeting_failure_label(meeting)
+                );
+            } else if meeting.status != MeetingStatus::Complete {
                 meta.push_str(" · ");
                 meta.push_str(meeting_status(meeting.status));
             }
+            let group: SharedString = format!("meeting-row-{index}").into();
+            let row_copied = self.meeting_row_copied.as_deref() == Some(id.as_str());
+            let copy_id = id.clone();
+            let delete_id = id.clone();
+            let hover = (!live).then(|| {
+                hover_bar(group.clone(), row_copied)
+                    .child(
+                        hover_icon(
+                            ("meeting-row-copy", index),
+                            if row_copied {
+                                Glyph::Check
+                            } else {
+                                Glyph::Copy
+                            },
+                            if row_copied { POSITIVE } else { TEXT_SOFT },
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            let copied = meeting::show(&copy_id).and_then(|markdown| {
+                                arboard::Clipboard::new()
+                                    .and_then(|mut clipboard| clipboard.set_text(markdown))
+                                    .map_err(Into::into)
+                            });
+                            match copied {
+                                Ok(()) => this.meeting_row_copied = Some(copy_id.clone()),
+                                Err(error) => tracing::warn!(%error, "could not copy meeting"),
+                            }
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        hover_icon(("meeting-row-delete", index), Glyph::Trash, TEXT_SOFT)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                // Asks first: the detail shows "Move to Trash".
+                                this.selected_meeting = Some(delete_id.clone());
+                                this.meeting_delete_armed = Some(delete_id.clone());
+                                this.load_selected_meeting();
+                                cx.notify();
+                            })),
+                    )
+            });
             rows.push(
                 list_row(selected)
                     .id(("meeting", index))
+                    .relative()
+                    .group(group)
                     .flex_row()
                     .items_center()
                     .gap(px(10.0))
@@ -7319,9 +9581,15 @@ impl AppWindow {
                                     .child(meta),
                             ),
                     )
+                    .children(hover)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.selected_meeting = Some(id.clone());
-                        this.meeting_tab = MeetingTab::Transcript;
+                        this.meeting_tab = if this.meeting_summary_for(&id).is_some() {
+                            MeetingTab::Summary
+                        } else {
+                            MeetingTab::Transcript
+                        };
+                        this.meeting_exported = None;
                         this.load_selected_meeting();
                         cx.notify();
                     }))
@@ -7357,8 +9625,10 @@ impl AppWindow {
                     .id("meeting-retention")
                     .cursor_pointer()
                     .hover(|chip| chip.bg(rgb(0x34343a)))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.meeting_retention_open = true;
+                    .on_click(cx.listener(|this, event, _, cx| {
+                        if !this.click_closed_menu(MenuKey::MeetingRetention, event) {
+                            this.meeting_retention_open = !this.meeting_retention_open;
+                        }
                         cx.notify();
                     })),
             )
@@ -7377,7 +9647,8 @@ impl AppWindow {
                         .bg(rgb(POPOVER))
                         .shadow_lg()
                         .occlude()
-                        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                        .on_mouse_down_out(cx.listener(|this, event, _, cx| {
+                            this.note_menu_dismissed(MenuKey::MeetingRetention, event);
                             this.meeting_retention_open = false;
                             cx.notify();
                         }))
@@ -7529,10 +9800,22 @@ impl AppWindow {
                                     .line_height(px(16.0))
                                     .text_color(rgb(MUTED))
                                     .child(
-                                        "Join a call and Hello will offer to take notes, or press \
-                                     Take notes.",
+                                        "Press Take notes when a call starts. Under Options, \
+                                     Hello can offer to take notes by itself.",
                                     ),
                             ),
+                    )
+                },
+            )
+            .when(
+                shown.is_empty() && !self.meetings.is_empty() && !query.is_empty(),
+                |list| {
+                    list.child(
+                        div()
+                            .p_5()
+                            .text_size(px(12.0))
+                            .text_color(rgb(MUTED))
+                            .child("No notes match your search."),
                     )
                 },
             )
@@ -7548,6 +9831,73 @@ impl AppWindow {
                     .gap_1()
                     .children(rows),
             );
+
+        let events = self.todays_events();
+        let starting = self.meeting_refresh_started_ms.is_some() || active_status.is_some();
+        let today_card = (!events.is_empty()).then(|| {
+            compact_panel()
+                .flex_none()
+                .px_3()
+                .py(px(10.0))
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(small_caps("Today".into()))
+                .children(
+                    events
+                        .into_iter()
+                        .take(3)
+                        .enumerate()
+                        .map(|(index, event)| {
+                            let now = now_ms();
+                            let soon = event.starts_at_ms <= now + 10 * 60 * 1_000;
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(1.0))
+                                        .child(
+                                            div()
+                                                .w_full()
+                                                .overflow_x_hidden()
+                                                .truncate()
+                                                .text_size(px(12.5))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .child(event.title.clone()),
+                                        )
+                                        .child(
+                                            div().text_size(px(10.5)).text_color(rgb(MUTED)).child(
+                                                format!(
+                                                    "{} – {}",
+                                                    clock_time(event.starts_at_ms),
+                                                    clock_time(event.ends_at_ms)
+                                                ),
+                                            ),
+                                        ),
+                                )
+                                .when(soon && !starting, |row| {
+                                    row.child(
+                                        compact_button("Take notes")
+                                            .id(("meeting-today-start", index))
+                                            .flex_none()
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.start_meeting_notes(cx)
+                                            })),
+                                    )
+                                })
+                        }),
+                )
+        });
+        let search_box = div()
+            .flex_none()
+            .w_full()
+            .child(self.meeting_search.entity.clone());
 
         let permission_banner = (self.screen_capture_allowed == Some(false)).then(|| {
             compact_panel()
@@ -7598,7 +9948,26 @@ impl AppWindow {
             .child(pane_header_with_subtitle(
                 "Notetaker",
                 "Meeting notes, transcribed privately on this Mac.",
-                Some(action),
+                Some(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            glyph_button(Glyph::Layers, "Options")
+                                .id("meeting-options")
+                                .when(self.meeting_options_open, |button| {
+                                    button.bg(tone(SURFACE_SELECTED))
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.meeting_options_open = !this.meeting_options_open;
+                                    this.meeting_retention_open = false;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(action)
+                        .into_any_element(),
+                ),
             ))
             .child(
                 pane_body().px_5().pb_5().pt_1().child(
@@ -7633,7 +10002,13 @@ impl AppWindow {
                                         .flex()
                                         .flex_col()
                                         .gap_3()
-                                        .child(options)
+                                        .when(!self.meetings.is_empty(), |column| {
+                                            column.child(search_box)
+                                        })
+                                        .when_some(today_card, |column, card| column.child(card))
+                                        .when(self.meeting_options_open, |column| {
+                                            column.child(options)
+                                        })
                                         .child(list),
                                 )
                                 .child(
@@ -7651,14 +10026,18 @@ impl AppWindow {
             .into_any_element()
     }
 
-    fn render_meeting_detail(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_meeting_detail(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let Some(meeting) = self
             .selected_meeting
             .as_deref()
             .and_then(|id| self.meetings.iter().find(|meeting| meeting.id == id))
             .cloned()
         else {
-            return detail_placeholder("Select a meeting note.");
+            return detail_placeholder(if self.meetings.is_empty() {
+                "Your meeting notes will appear here."
+            } else {
+                "Select a meeting note."
+            });
         };
         let id = meeting.id.clone();
         let recording = meeting.status == MeetingStatus::Recording && !self.meeting_stop_pending;
@@ -7693,6 +10072,52 @@ impl AppWindow {
             }
             cx.notify();
         }));
+        let export_id = id.clone();
+        let exported = self
+            .meeting_exported
+            .as_ref()
+            .filter(|(exported, _)| *exported == id)
+            .map(|(_, result)| result.is_ok());
+        let export = glyph_button(
+            Glyph::Text,
+            match exported {
+                Some(true) => "Saved to Downloads",
+                Some(false) => "Export failed",
+                None => "Export",
+            },
+        )
+        .id("export-meeting")
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.export_meeting(export_id.clone(), cx);
+        }));
+        let ask_ready = meeting.status == MeetingStatus::Complete
+            && matches!(&self.meeting_transcript, MeetingTranscript::Loaded(lines) if !lines.is_empty());
+        let asking = self.meeting_ask_job.is_some();
+        let ask_bar = div()
+            .flex_none()
+            .px_4()
+            .py_3()
+            .border_t_1()
+            .border_color(tone(LINE))
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(glyph(Glyph::Sparkles, 14.0, FAINT))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(self.meeting_ask.entity.clone()),
+            )
+            .child(if asking {
+                busy_chip("Thinking…")
+            } else {
+                header_button("Ask")
+                    .id("meeting-ask")
+                    .flex_none()
+                    .on_click(cx.listener(|this, _, _, cx| this.ask_about_meeting(cx)))
+                    .into_any_element()
+            });
         let armed = self.meeting_delete_armed.as_deref() == Some(id.as_str());
         let delete_id = id.clone();
         let arm_id = id.clone();
@@ -7747,6 +10172,32 @@ impl AppWindow {
             history_day_label(meeting.created_at_ms),
             clock_time(meeting.created_at_ms)
         );
+        let current = self.meeting_tab;
+        let body = match current {
+            MeetingTab::Transcript => self.render_meeting_transcript(&meeting),
+            MeetingTab::Overview => self.render_meeting_overview(&meeting, cx),
+            MeetingTab::Notes => div()
+                .flex_1()
+                .min_h(px(0.0))
+                .p_5()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h(px(240.0))
+                        .child(self.meeting_notes.entity.clone()),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(rgb(FAINT))
+                        .child("Saved automatically. Your notes stay on this Mac."),
+                )
+                .into_any_element(),
+            MeetingTab::Summary => self.render_meeting_summary(&meeting, cx),
+        };
         let tab = |label: &'static str, which: MeetingTab, current: MeetingTab| {
             let selected = which == current;
             div()
@@ -7779,59 +10230,6 @@ impl AppWindow {
                     cx.notify();
                 }))
         };
-        let current = self.meeting_tab;
-        let body = match current {
-            MeetingTab::Transcript => self.render_meeting_transcript(&meeting),
-            MeetingTab::Overview => self.render_meeting_overview(&meeting, cx),
-            MeetingTab::Notes => div()
-                .flex_1()
-                .min_h(px(0.0))
-                .p_5()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_h(px(240.0))
-                        .child(self.meeting_notes.entity.clone()),
-                )
-                .child(
-                    div()
-                        .text_size(px(10.5))
-                        .text_color(rgb(FAINT))
-                        .child("Saved automatically. Your notes stay on this Mac."),
-                )
-                .into_any_element(),
-            MeetingTab::Summary => div()
-                .flex_1()
-                .p_6()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap_3()
-                .child(glyph_badge(Glyph::Sparkles, 44.0, TINT_PURPLE))
-                .child(
-                    div()
-                        .text_size(px(14.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("AI summaries are coming next"),
-                )
-                .child(
-                    div()
-                        .max_w(px(380.0))
-                        .text_size(px(11.5))
-                        .line_height(px(18.0))
-                        .text_color(rgb(MUTED))
-                        .child(
-                            "Hello will summarize meetings and answer questions about them \
-                             with an open-source model running on this Mac. Nothing is sent \
-                             to the cloud.",
-                        ),
-                )
-                .into_any_element(),
-        };
 
         div()
             .flex_1()
@@ -7851,13 +10249,11 @@ impl AppWindow {
                     .child(
                         div()
                             .flex()
-                            .items_start()
-                            .justify_between()
+                            .flex_col()
                             .gap_3()
                             .child(
                                 div()
-                                    .flex_1()
-                                    .min_w(px(0.0))
+                                    .w_full()
                                     .text_size(px(20.0))
                                     .font_weight(FontWeight::BOLD)
                                     .child(meeting.title.clone()),
@@ -7865,8 +10261,11 @@ impl AppWindow {
                             .child(
                                 div()
                                     .flex()
+                                    .flex_wrap()
                                     .gap_2()
-                                    .when(!armed, |buttons| buttons.child(copy).child(reveal))
+                                    .when(!armed, |buttons| {
+                                        buttons.child(copy).child(export).child(reveal)
+                                    })
                                     .when_some(delete, |buttons, delete| buttons.child(delete)),
                             ),
                     )
@@ -7967,11 +10366,228 @@ impl AppWindow {
                     .gap_5()
                     .border_b_1()
                     .border_color(tone(LINE))
+                    .child(tab("Summary", MeetingTab::Summary, current))
                     .child(tab("Transcript", MeetingTab::Transcript, current))
-                    .child(tab("Overview", MeetingTab::Overview, current))
                     .child(tab("My notes", MeetingTab::Notes, current))
-                    .child(tab("Summary", MeetingTab::Summary, current)),
+                    .child(tab("Overview", MeetingTab::Overview, current)),
             )
+            .child(body)
+            .when(ask_ready, |detail| detail.child(ask_bar))
+            .into_any_element()
+    }
+
+    fn render_meeting_summary(
+        &mut self,
+        meeting: &MeetingManifest,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = meeting.id.clone();
+        let summary = self.meeting_summary_for(&id);
+        let running = self
+            .meeting_summary_job
+            .as_ref()
+            .is_some_and(|(job, _)| *job == id);
+        let busy_elsewhere = self.meeting_summary_job.is_some() && !running;
+        let error = self
+            .meeting_summary_error
+            .as_ref()
+            .filter(|(failed, _)| *failed == id)
+            .map(|(_, error)| error.clone());
+        let ai_ready = crate::polish::ready();
+        let complete = meeting.status == MeetingStatus::Complete;
+        let has_transcript = matches!(&self.meeting_transcript, MeetingTranscript::Loaded(lines) if !lines.is_empty());
+        let section = |title: &'static str| {
+            div()
+                .pt(px(18.0))
+                .pb(px(8.0))
+                .child(small_caps(title.to_string()))
+        };
+        let bullet = |text: String, mark: &'static str| {
+            div()
+                .flex()
+                .items_start()
+                .gap(px(9.0))
+                .py(px(3.0))
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(14.0))
+                        .text_size(px(13.0))
+                        .line_height(px(20.0))
+                        .text_color(rgb(FAINT))
+                        .child(mark),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(13.0))
+                        .line_height(px(20.0))
+                        .text_color(rgb(TEXT_SOFT))
+                        .child(text),
+                )
+        };
+        let summarize_button = |label: &'static str| {
+            header_button(label)
+                .id("meeting-summarize")
+                .on_click(cx.listener(|this, _, _, cx| this.summarize_meeting(cx)))
+        };
+        let mut body = div().w_full().flex().flex_col();
+        if running {
+            body = body.child(
+                div()
+                    .py_4()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(busy_chip("Writing the summary…"))
+                    .child(div().text_size(px(11.5)).text_color(rgb(MUTED)).child(
+                        "This runs on this Mac and takes up to a minute for a long meeting.",
+                    )),
+            );
+        } else if let Some(summary) = summary.clone() {
+            body = body
+                .child(section("Summary"))
+                .children(summary.points.into_iter().map(|point| bullet(point, "•")))
+                .when(!summary.todos.is_empty(), |body| {
+                    body.child(section("To-dos"))
+                        .children(summary.todos.into_iter().map(|todo| bullet(todo, "☐")))
+                })
+                .child(
+                    div()
+                        .pt(px(18.0))
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_size(px(11.0))
+                                .text_color(rgb(FAINT))
+                                .child(
+                                    "Written on this Mac by the AI model. It can make mistakes.",
+                                ),
+                        )
+                        .when(ai_ready && has_transcript && !busy_elsewhere, |row| {
+                            row.child(summarize_button("Write again"))
+                        }),
+                );
+        } else if !complete {
+            body = body.child(
+                div()
+                    .py_4()
+                    .text_size(px(12.5))
+                    .text_color(rgb(MUTED))
+                    .child("The summary can be written once the notes are saved."),
+            );
+        } else if !ai_ready {
+            body = body.child(
+                div()
+                    .py_4()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .line_height(px(19.0))
+                            .text_color(rgb(MUTED))
+                            .child(
+                                "Summaries, to-dos and answers use the AI model that AI polish uses. \
+                                 Turn on AI polish in Settings › Dictation to use them. It runs on \
+                                 this Mac.",
+                            ),
+                    )
+                    .child(
+                        header_button("Open Dictation settings")
+                            .id("meeting-open-polish")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.select_pane(Pane::Settings, cx);
+                            })),
+                    ),
+            );
+        } else if !has_transcript {
+            body = body.child(
+                div()
+                    .py_4()
+                    .text_size(px(12.5))
+                    .text_color(rgb(MUTED))
+                    .child("This meeting has no transcript to summarize."),
+            );
+        } else {
+            body = body.child(
+                div()
+                    .py_4()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .line_height(px(19.0))
+                            .text_color(rgb(MUTED))
+                            .child("Get a short summary, the decisions and the to-dos from this meeting, written on this Mac."),
+                    )
+                    .child(if busy_elsewhere {
+                        busy_chip("Another summary is being written…")
+                    } else {
+                        summarize_button("Write summary").into_any_element()
+                    }),
+            );
+        }
+        if let Some(error) = error {
+            body = body.child(
+                div()
+                    .pt_2()
+                    .text_size(px(11.5))
+                    .text_color(rgb(NEGATIVE))
+                    .child(error),
+            );
+        }
+        if self.meeting_chat_id.as_deref() == Some(id.as_str()) && !self.meeting_chat.is_empty() {
+            body = body.child(section("Questions"));
+            for item in &self.meeting_chat {
+                body = body.child(
+                    div()
+                        .pb(px(12.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(TEXT))
+                                .child(item.question.clone()),
+                        )
+                        .child(match &item.answer {
+                            None => div()
+                                .text_size(px(12.5))
+                                .text_color(rgb(FAINT))
+                                .child("Thinking…"),
+                            Some(Ok(answer)) => div()
+                                .text_size(px(12.5))
+                                .line_height(px(19.0))
+                                .text_color(rgb(TEXT_SOFT))
+                                .child(answer.clone()),
+                            Some(Err(error)) => div()
+                                .text_size(px(12.0))
+                                .text_color(rgb(NEGATIVE))
+                                .child(error.clone()),
+                        }),
+                );
+            }
+        }
+        div()
+            .id("meeting-summary")
+            .flex_1()
+            .min_h(px(0.0))
+            .overflow_y_scroll()
+            .track_scroll(&self.meeting_summary_scroll)
+            .px_6()
+            .pb_5()
             .child(body)
             .into_any_element()
     }
@@ -8312,18 +10928,19 @@ impl AppWindow {
             people.push(entry.into_any_element());
         }
         if speakers.speakers.is_empty() {
-            let note =
-                if meeting.status.is_active() || meeting.status == MeetingStatus::Transcribing {
-                    "The other people are told apart by voice once the meeting is saved."
-                } else if others_heard {
-                    "This meeting was saved before Hello could tell voices apart, so everyone \
+            let note = if meeting.status.is_active()
+                || meeting.status == MeetingStatus::Transcribing
+            {
+                "The other people are told apart by voice once the meeting is saved."
+            } else if others_heard {
+                "This meeting was saved before Hello could tell voices apart, so everyone \
                  else is shown as Others. New meetings list each person."
-                } else if !crate::speakers::is_installed() {
-                    "Download the voice model under Tell speakers apart (left). Later meetings \
+            } else if !crate::speakers::is_installed() {
+                "Download the voice model under Options \u{203a} Tell speakers apart. Later meetings \
                  will list each person separately."
-                } else {
-                    "Nobody else was heard in this meeting."
-                };
+            } else {
+                "Nobody else was heard in this meeting."
+            };
             people.push(
                 div()
                     .px_4()
@@ -9164,9 +11781,11 @@ impl AppWindow {
         cx: &mut Context<Self>,
     ) {
         const SLIDER_WIDTH: f32 = 360.0;
-        let available = (f32::from(window.viewport_size().width) - SIDEBAR_WIDTH - 64.0).max(0.0);
+        // The page panel sits 8 px in from the window's right edge, with a 1 px border.
+        let available =
+            (f32::from(window.viewport_size().width) - self.sidebar_width() - 10.0 - 64.0).max(0.0);
         let content_width = available.min(PANE_CONTENT_WIDTH);
-        let slider_left = SIDEBAR_WIDTH + 32.0 + (available - content_width) / 2.0;
+        let slider_left = self.sidebar_width() + 1.0 + 32.0 + (available - content_width) / 2.0;
         self.set_hud_control(control, (pointer_x - slider_left) / SLIDER_WIDTH, cx);
     }
 
@@ -9583,15 +12202,19 @@ impl TranscriptionPickerDelegate for AppWindow {
     }
 }
 
-impl Render for AppWindow {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        crate::desktop_ui::apply_theme(self.settings.theme, window.appearance());
-        let model_notice = self.render_model_notice(cx);
-        let content = match self.pane {
+impl AppWindow {
+    fn render_pane(
+        &mut self,
+        pane: Pane,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        match pane {
             Pane::HudLab => self.render_hud_lab(cx),
             Pane::Meetings => self.render_meetings(window, cx),
             Pane::Commands => self.render_commands(window, cx),
-            Pane::Dictionary => self.render_dictionary(window, cx),
+            Pane::Dictionary | Pane::Snippets => self.render_dictionary(window, cx),
+            Pane::Transforms => self.render_transforms(window, cx),
             Pane::Typing => self.render_typing(window, cx),
             Pane::Activity => self.render_activity(cx),
             Pane::History => self.render_history(cx),
@@ -9601,7 +12224,21 @@ impl Render for AppWindow {
             Pane::Appearance => self.render_appearance(window, cx),
             Pane::Sounds => self.render_sounds(window, cx),
             Pane::Profile => self.render_profile(),
-        };
+            Pane::Home => self.render_home(window, cx),
+            Pane::Account => self.render_account(),
+        }
+    }
+}
+
+impl Render for AppWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::desktop_ui::apply_theme(self.settings.theme, window.appearance());
+        let model_notice = self.render_model_notice(cx);
+        let content = self.render_pane(self.main_pane, window, cx);
+        let settings_sheet = self.pane.is_sheet().then(|| {
+            let body = self.render_pane(self.pane, window, cx);
+            self.render_settings_sheet(body, window.viewport_size(), cx)
+        });
         let transcription_picker = self
             .transcription_picker_language
             .clone()
@@ -9628,18 +12265,33 @@ impl Render for AppWindow {
                 } else if this.transcription_picker_language.is_some() {
                     cx.stop_propagation();
                     this.dismiss_transcription_picker(cx);
+                } else if this.pane.is_sheet() {
+                    cx.stop_propagation();
+                    this.close_settings_sheet(cx);
                 }
             }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
-                    if this.mode_context_menu.take().is_some() {
+                    let help_was_open = std::mem::take(&mut this.help_menu_open);
+                    if this.mode_context_menu.take().is_some() || help_was_open {
                         cx.notify();
                     }
                 }),
             )
+            // The page is drawn over the title bar, so a double-click there reaches Hello, not
+            // macOS. Do what the Mac is set to do (Zoom unless changed in Desktop & Dock).
+            .on_mouse_down(MouseButton::Left, |event: &MouseDownEvent, window, _| {
+                if event.click_count == 2
+                    && event.position.y < px(TITLE_BAR_HEIGHT)
+                    && !on_title_bar_button(event.position, window.viewport_size())
+                {
+                    window.titlebar_double_click();
+                }
+            })
             .on_action(|_: &CloseWindow, window, _| window.remove_window())
             .on_action(|_: &MinimizeWindow, window, _| window.minimize_window())
+            .on_action(|_: &ZoomWindow, window, _| window.zoom_window())
             .on_action(|_: &ToggleFullscreen, window, _| window.toggle_fullscreen())
             .on_action(cx.listener(|this, _: &ShowSettings, window, cx| {
                 this.select_pane(Pane::Settings, cx);
@@ -9702,6 +12354,10 @@ impl Render for AppWindow {
             }))
             .on_action(cx.listener(|this, _: &ShowSounds, window, cx| {
                 this.select_pane(Pane::Sounds, cx);
+                window.activate_window();
+            }))
+            .on_action(cx.listener(|this, _: &ShowHome, window, cx| {
+                this.select_pane(Pane::Home, cx);
                 window.activate_window();
             }))
             .on_action(cx.listener(|this, _: &ShowProfile, window, cx| {
@@ -9783,16 +12439,23 @@ impl Render for AppWindow {
             .on_action(cx.listener(|this, _: &LanguageBangla, _, cx| {
                 this.choose_language(LanguageRouting::Second, cx)
             }))
-            .child(self.render_navigation(cx))
+            .children((!self.sidebar_hidden).then(|| self.render_navigation(cx)))
+            .child(self.render_top_bar(cx))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .h_full()
+                    .mt(px(TOP_BAR_HEIGHT))
+                    .mb(px(8.0))
+                    .mr(px(8.0))
+                    .when(self.sidebar_hidden, |panel| panel.ml(px(8.0)))
                     .flex()
                     .flex_col()
                     .overflow_hidden()
-                    // Content stays solid; only the navigation layer is glass.
+                    // The page sits in a recessed, rounded panel beside the sidebar.
+                    .rounded(px(12.0))
+                    .border_1()
+                    .border_color(tone(LINE))
                     .bg(tone(crate::desktop_ui::CONTENT))
                     .children(model_notice)
                     .when_some(self.settings_load_error.clone(), |column, error| {
@@ -9806,6 +12469,7 @@ impl Render for AppWindow {
                     })
                     .child(div().flex_1().min_h_0().child(content)),
             )
+            .children(settings_sheet)
             .children(setup)
             .children(transcription_picker)
             .children(mode_context_menu)
@@ -9813,6 +12477,109 @@ impl Render for AppWindow {
 }
 
 /// Deterministic retained-history fixtures for the History pane preview.
+/// Two finished sample meetings in a temporary folder, the newest with a summary.
+fn preview_meetings() -> Option<()> {
+    let root = std::env::temp_dir().join(format!("hello-meetings-preview-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).ok()?;
+    let now = crate::history::now_ms();
+    let samples: [(&str, &str, u64, u64, &[(&str, u64, &str)], bool); 2] = [
+        (
+            "preview-pricing",
+            "Pricing review",
+            now - 2 * 60 * 60 * 1_000,
+            31 * 60 * 1_000,
+            &[
+                (
+                    "microphone",
+                    0,
+                    "Let's settle the price for the team plan today.",
+                ),
+                (
+                    "system",
+                    6_000,
+                    "I think eight dollars a seat is fair if we keep the free tier.",
+                ),
+                (
+                    "microphone",
+                    15_000,
+                    "Agreed. Rina, can you update the pricing page by Friday?",
+                ),
+                (
+                    "system",
+                    22_000,
+                    "Yes, I'll have it ready Thursday so we can review it.",
+                ),
+            ],
+            true,
+        ),
+        (
+            "preview-untitled",
+            "Untitled meeting",
+            now - 27 * 60 * 60 * 1_000,
+            12 * 60 * 1_000,
+            &[
+                ("microphone", 0, "Quick check on the launch video."),
+                (
+                    "system",
+                    5_000,
+                    "The voice-over is done, only the music is left.",
+                ),
+            ],
+            false,
+        ),
+    ];
+    for (id, title, created, length, lines, summarized) in samples {
+        let directory = root.join(id);
+        std::fs::create_dir_all(&directory).ok()?;
+        let track = serde_json::json!({
+            "file": "audio.wav", "sample_rate": null, "first_pts_us": null,
+            "last_pts_us": null, "first_arrival_us": null, "samples": 0, "dropped_packets": 0
+        });
+        let manifest = serde_json::json!({
+            "schema_version": 1, "id": id, "title": title, "status": "complete",
+            "created_at_ms": created, "ended_at_ms": created + length, "duration_ms": length,
+            "system": track, "microphone": track, "audio_removed": true
+        });
+        std::fs::write(directory.join("manifest.json"), manifest.to_string()).ok()?;
+        let details = serde_json::json!({"platform": "Google Meet", "updated_at_ms": created});
+        std::fs::write(directory.join("details.json"), details.to_string()).ok()?;
+        let mut ndjson = String::new();
+        let mut markdown = format!("# {title}\n\n");
+        for (source, start, text) in lines.iter() {
+            ndjson.push_str(
+                &serde_json::json!({
+                    "source": source, "start_ms": start, "end_ms": start + 4_000, "text": text
+                })
+                .to_string(),
+            );
+            ndjson.push('\n');
+            markdown.push_str(&format!("**{source}**  {text}\n"));
+        }
+        std::fs::write(directory.join("transcript.ndjson"), ndjson).ok()?;
+        std::fs::write(directory.join("transcript.md"), markdown).ok()?;
+        if summarized {
+            let summary = MeetingSummary {
+                title: title.to_string(),
+                points: vec![
+                    "The team plan will cost $8 a seat.".into(),
+                    "The free tier stays as it is.".into(),
+                    "The new pricing page will be reviewed on Thursday.".into(),
+                ],
+                todos: vec!["Rina updates the pricing page by Friday.".into()],
+                created_at_ms: now,
+            };
+            std::fs::write(
+                directory.join("summary.json"),
+                serde_json::to_vec_pretty(&summary).ok()?,
+            )
+            .ok()?;
+        }
+    }
+    meeting::use_preview_root(root);
+    Some(())
+}
+
 fn preview_history() -> Option<History> {
     use crate::history::{HistoryDraft, HistoryProcessing, HistoryStore, now_ms};
     let directory =
@@ -9831,7 +12598,7 @@ fn preview_history() -> Option<History> {
             HistoryKind::Dictation,
             "so um the parser needs a retry when the socket drops",
             "The parser needs a retry when the socket drops.",
-            Some("Zed"),
+            Some("Xcode"),
             Some(("Work notes", 940)),
         ),
         (
@@ -9841,6 +12608,22 @@ fn preview_history() -> Option<History> {
             "Sounds good — shipping it after lunch.",
             Some("Slack"),
             Some(("Messages", 610)),
+        ),
+        (
+            50 * 60 * 1_000,
+            HistoryKind::Dictation,
+            "ami kal meeting e thakbo na but uh send me the notes",
+            "আমি কাল মিটিংয়ে থাকব না, but send me the notes.",
+            Some("WhatsApp"),
+            Some(("AI polish", 820)),
+        ),
+        (
+            20 * 60 * 1_000,
+            HistoryKind::Dictation,
+            "add a test for the streak calendar please",
+            "Add a test for the streak calendar, please.",
+            Some("Claude"),
+            Some(("AI polish", 540)),
         ),
         (
             4 * 60 * 1_000,
@@ -9897,6 +12680,7 @@ const fn hotkey_kind_index(kind: HotkeyKind) -> usize {
     match kind {
         HotkeyKind::Dictation => 0,
         HotkeyKind::PasteLast => 1,
+        HotkeyKind::MeetingNotes => 2,
     }
 }
 
@@ -9935,30 +12719,112 @@ fn set_standalone_modifier_side(binding: &mut HotkeyBinding, side: ModifierSide)
     }
 }
 
+/// What a preview shows under the shortcuts with `HELLO_PREVIEW_SHORTCUT_CLASHES`.
+fn sample_shortcut_clashes() -> [Vec<crate::shortcut_clashes::Clash>; 3] {
+    use crate::shortcut_clashes::Clash;
+    [
+        Vec::new(),
+        vec![Clash {
+            owner: "Safari".into(),
+            action: "Edit \u{203a} Paste and Match Style".into(),
+        }],
+        vec![
+            Clash {
+                owner: "macOS".into(),
+                action: "Copy picture of selected area to the clipboard".into(),
+            },
+            Clash {
+                owner: "Notes".into(),
+                action: "Format \u{203a} Checklist".into(),
+            },
+        ],
+    ]
+}
+
+/// Plain lines naming what else uses a shortcut: one for macOS, one for open apps.
+fn shortcut_clash_lines(clashes: &[crate::shortcut_clashes::Clash]) -> Vec<String> {
+    let mut lines = Vec::new();
+    let macos: Vec<&str> = clashes
+        .iter()
+        .filter(|clash| clash.is_macos())
+        .map(|clash| clash.action.as_str())
+        .collect();
+    if let Some(first) = macos.first() {
+        let more = match macos.len() {
+            1 => String::new(),
+            2 => " and one more".into(),
+            n => format!(" and {} more", n - 1),
+        };
+        lines.push(format!(
+            "macOS also uses these keys for \u{201c}{first}\u{201d}{more}, and may act on them first. Change one in System Settings \u{203a} Keyboard."
+        ));
+    }
+    let apps: Vec<_> = clashes.iter().filter(|clash| !clash.is_macos()).collect();
+    if let Some(first) = apps.first() {
+        let more = match apps.len() {
+            1 => String::new(),
+            2 => format!(" and {}", apps[1].owner),
+            n => format!(" and {} other apps", n - 1),
+        };
+        lines.push(format!(
+            "Also a shortcut in {} ({}){more}.",
+            first.owner, first.action
+        ));
+    }
+    lines
+}
+
+/// The Hello shortcut that already uses `binding`, as the message to show, or `None`.
 fn hotkey_binding_conflicts(
     settings: &AppSettings,
     kind: HotkeyKind,
     binding: &HotkeyBinding,
-) -> bool {
-    let mut others = match kind {
-        HotkeyKind::Dictation => Vec::new(),
-        HotkeyKind::PasteLast => vec![settings.dictation_hotkey.clone()],
-    };
+) -> Option<&'static str> {
+    let mut others: Vec<(&'static str, HotkeyBinding)> = Vec::new();
+    if kind != HotkeyKind::Dictation {
+        others.push(("Used by Dictation", settings.dictation_hotkey.clone()));
+    }
     if kind != HotkeyKind::PasteLast
         && let Some(paste) = &settings.paste_last_hotkey
     {
-        others.push(paste.clone());
+        others.push(("Used by Paste last dictation", paste.clone()));
+    }
+    if kind != HotkeyKind::MeetingNotes
+        && let Some(meeting) = &settings.meeting_notes_hotkey
+    {
+        others.push(("Used by Meeting notes", meeting.clone()));
     }
     if crate::DEVELOPER_FEATURES_ENABLED {
-        others.push(HotkeyBinding::paste_meeting_default());
+        others.push((
+            "Used by Paste meeting notes",
+            HotkeyBinding::paste_meeting_default(),
+        ));
     }
-    crate::app_settings::hotkey_conflicts(binding, others)
+    if let Some((used_by, _)) = others
+        .into_iter()
+        .find(|(_, other)| crate::app_settings::hotkey_conflicts(binding, [other.clone()]))
+    {
+        return Some(used_by);
+    }
+    // ⌥1 to ⌥9 belong to Transforms while they are on.
+    let option_alone = HotkeyModifiers {
+        option: Some(ModifierSide::Either),
+        ..Default::default()
+    };
+    (settings.transforms.enabled
+        && binding.modifiers.without_side_constraints() == option_alone
+        && binding
+            .key
+            .as_ref()
+            .is_some_and(|key| crate::transforms::slot_for_key(key.code).is_some()))
+    .then_some("Used by Transforms")
 }
 
 fn hotkey_binding(settings: &AppSettings, kind: HotkeyKind) -> Option<&HotkeyBinding> {
     match kind {
         HotkeyKind::Dictation => Some(&settings.dictation_hotkey),
         HotkeyKind::PasteLast => settings.paste_last_hotkey.as_ref(),
+        HotkeyKind::MeetingNotes => settings.meeting_notes_hotkey.as_ref(),
     }
 }
 
@@ -9970,7 +12836,9 @@ fn hotkey_side_binding(
     let mut binding = hotkey_binding(settings, kind)?.clone();
     standalone_modifier_side(&binding)?;
     set_standalone_modifier_side(&mut binding, side);
-    (!hotkey_binding_conflicts(settings, kind, &binding)).then_some(binding)
+    hotkey_binding_conflicts(settings, kind, &binding)
+        .is_none()
+        .then_some(binding)
 }
 
 fn hotkey_control_width(active: bool, idle_width: f32, animated_width: f32) -> f32 {
@@ -10077,6 +12945,21 @@ const SETTINGS_INDEX: &[SearchEntry<Pane>] = &[
         keywords: "repaste paste again last shortcut",
     },
     SearchEntry {
+        title: "Learn from your fixes",
+        page: Pane::Settings,
+        keywords: "learn corrections edits dictionary names spelling automatic",
+    },
+    SearchEntry {
+        title: "Names on screen",
+        page: Pane::Settings,
+        keywords: "screen names context window spelling hints",
+    },
+    SearchEntry {
+        title: "Meeting notes shortcut",
+        page: Pane::Settings,
+        keywords: "meeting notetaker shortcut start stop record option m",
+    },
+    SearchEntry {
         title: "While dictating",
         page: Pane::Settings,
         keywords: "mute pause music media audio volume",
@@ -10105,6 +12988,11 @@ const SETTINGS_INDEX: &[SearchEntry<Pane>] = &[
         title: "End with a full stop",
         page: Pane::Settings,
         keywords: "period punctuation dot smart editing",
+    },
+    SearchEntry {
+        title: "Press enter by voice",
+        page: Pane::Settings,
+        keywords: "press enter return send submit message smart editing",
     },
     SearchEntry {
         title: "Bangla full stop",
@@ -10197,6 +13085,11 @@ const SETTINGS_INDEX: &[SearchEntry<Pane>] = &[
         keywords: "ai polish clean up tidy rewrite grammar fillers punctuation model llm",
     },
     SearchEntry {
+        title: "Keep the AI ready",
+        page: Pane::Settings,
+        keywords: "ai polish keep loaded memory unload model ready faster speed wait",
+    },
+    SearchEntry {
         title: "Share with AI apps",
         page: Pane::General,
         keywords: "mcp ai apps assistant connect notes meetings dictations share",
@@ -10228,12 +13121,12 @@ const SETTINGS_INDEX: &[SearchEntry<Pane>] = &[
     },
     SearchEntry {
         title: "Display name",
-        page: Pane::Profile,
+        page: Pane::Account,
         keywords: "name profile account",
     },
 ];
 
-const SMART_EDITING_ROWS: [(&str, &str); 6] = [
+const SMART_EDITING_ROWS: [(&str, &str); 7] = [
     ("Remove filler words", "Drop um, uh, and erm from dictation"),
     (
         "Scratch that",
@@ -10255,6 +13148,10 @@ const SMART_EDITING_ROWS: [(&str, &str); 6] = [
         "Bangla full stop",
         "Write \u{0964} instead of a full stop after Bangla",
     ),
+    (
+        "Press enter by voice",
+        "End with \u{201c}press enter\u{201d} to paste and press Return, for example to send a chat message",
+    ),
 ];
 
 fn smart_editing_flags(options: SmartEditing) -> [bool; SMART_EDITING_ROWS.len()] {
@@ -10265,6 +13162,7 @@ fn smart_editing_flags(options: SmartEditing) -> [bool; SMART_EDITING_ROWS.len()
         options.numbered_lists,
         options.end_with_period,
         options.bangla_punctuation,
+        options.press_enter,
     ]
 }
 
@@ -10279,6 +13177,7 @@ fn smart_editing_with_flags(
         numbered_lists: flags[3],
         end_with_period: flags[4],
         bangla_punctuation: flags[5],
+        press_enter: flags[6],
         ..options
     }
 }
@@ -10297,85 +13196,177 @@ fn bangla_digits_index(choice: BanglaDigits) -> usize {
         .unwrap_or(0)
 }
 
-/// A row of usage tiles above the History list, computed from retained entries.
-fn render_history_insights(insights: &HistoryInsights) -> AnyElement {
-    let speed = insights
-        .words_per_minute()
-        .map_or_else(|| "\u{2014}".to_string(), |wpm| format!("{wpm:.0} wpm"));
-    let saved = insights.minutes_saved();
-    let saved = if saved >= 60.0 {
-        format!("{:.1} h", saved / 60.0)
-    } else {
-        format!("{saved:.0} min")
+/// Width of the text column in a history row: the list column minus its
+/// padding and the row padding.
+const HISTORY_ROW_TEXT_WIDTH: f32 = PANE_LIST_WIDTH - 2.0 - 16.0 - 24.0;
+/// Apps offered in History's filter menu, most used first.
+const HISTORY_FILTER_APPS: usize = 8;
+/// About what two lines of a History row hold, less what wrapping at words loses.
+const HISTORY_PREVIEW_CHARS: usize = 66;
+/// How many of the newest dictations Home lists.
+const HOME_RECENT_ENTRIES: usize = 30;
+
+/// A History row's text: one line of words, shortened at a word with "…" so the two
+/// visible lines never stop in the middle of a word.
+fn history_preview(text: &str) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() <= HISTORY_PREVIEW_CHARS {
+        return flat;
+    }
+    let cut = flat
+        .char_indices()
+        .nth(HISTORY_PREVIEW_CHARS)
+        .map_or(flat.len(), |(index, _)| index);
+    let head = &flat[..cut];
+    let head = match head.rfind(' ') {
+        Some(space) if space > cut / 2 => &head[..space],
+        _ => head,
     };
-    let tiles = [
-        (
-            Glyph::Text,
-            TINT_BLUE,
-            "Words",
-            format_count(insights.words),
-        ),
-        (Glyph::Speed, TINT_PURPLE, "Speaking speed", speed),
-        (Glyph::Clock, TINT_GREEN, "Time saved", saved),
-        (
-            Glyph::Apps,
-            TINT_ORANGE,
-            "Top app",
-            insights
-                .top_application
-                .clone()
-                .unwrap_or_else(|| "\u{2014}".to_string()),
-        ),
-    ];
+    format!(
+        "{}\u{2026}",
+        head.trim_end_matches([',', ';', ':', '-', ' '])
+    )
+}
+
+/// A meeting's transcript file ("**00:12 Name**  words" lines) as "Name: words" lines.
+fn transcript_from_markdown(markdown: &str) -> String {
+    markdown
+        .lines()
+        .filter_map(|line| {
+            let rest = line.trim().strip_prefix("**")?;
+            let (label, text) = rest.split_once("**")?;
+            let name = label.split_once(' ').map_or(label, |(_, name)| name).trim();
+            let text = text.trim();
+            (!text.is_empty()).then(|| format!("{name}: {text}\n"))
+        })
+        .collect()
+}
+
+/// A small icon button for a row's hover bar.
+fn hover_icon(id: (&'static str, usize), icon: Glyph, color: u32) -> gpui::Stateful<Div> {
     div()
-        .flex_none()
+        .id(id)
+        .size(px(26.0))
         .flex()
-        .flex_row()
-        .gap_3()
-        .children(tiles.into_iter().map(|(icon, tint, label, value)| {
-            compact_panel()
-                .flex_1()
-                .min_w(px(0.0))
-                .px(px(14.0))
-                .py(px(12.0))
-                .flex()
-                .items_center()
-                .gap_3()
-                .child(glyph_badge(icon, 34.0, tint))
-                .child(
-                    div()
-                        .min_w(px(0.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .child(
-                            div()
-                                .overflow_x_hidden()
-                                .truncate()
-                                .text_size(px(17.0))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(rgb(TEXT))
-                                .child(value),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .text_color(rgb(MUTED))
-                                .child(label),
-                        ),
-                )
-        }))
+        .items_center()
+        .justify_center()
+        .rounded(px(6.0))
+        .cursor_pointer()
+        .hover(|button| button.bg(rgb(0x3a3a40)))
+        .child(glyph(icon, 14.0, color))
+}
+
+/// Buttons floating at a row's top right that show while the pointer is over the row
+/// (`group`), or always when `keep` is set. The row needs `.relative()` and `.group(group)`.
+fn hover_bar(group: SharedString, keep: bool) -> Div {
+    div()
+        .absolute()
+        .top(px(6.0))
+        .right(px(6.0))
+        .p(px(2.0))
+        .flex()
+        .gap(px(2.0))
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(tone(LINE))
+        .bg(rgb(POPOVER))
+        .shadow_sm()
+        .when(!keep, |bar| {
+            bar.invisible().group_hover(group, |style| style.visible())
+        })
+}
+
+/// A line glyph in pure white, for the dark banners that stay dark in both themes.
+fn glyph_white(icon: Glyph, size: f32) -> AnyElement {
+    div()
+        .size(px(size))
+        .flex_none()
+        .child(glyph(icon, size, 0xffffff))
         .into_any_element()
 }
 
-/// Width of the text column in a history row: the list column minus its
-/// padding, the row padding and the leading badge.
-const HISTORY_ROW_TEXT_WIDTH: f32 = PANE_LIST_WIDTH - 2.0 - 16.0 - 24.0 - 26.0 - 10.0;
+/// A "working on it" label shaped like a header button.
+fn busy_chip(label: &'static str) -> AnyElement {
+    icon_chip(glyph(Glyph::Clock, 12.0, 0x98989d), label)
+        .h(px(30.0))
+        .into_any_element()
+}
 
-fn history_kind_style(kind: HistoryKind) -> (Glyph, u32) {
-    match kind {
-        HistoryKind::Dictation => (Glyph::Mic, TINT_BLUE),
-        HistoryKind::Send => (Glyph::Bolt, TINT_GREEN),
+/// One meeting as a Markdown file: the summary and to-dos (when written), your notes and
+/// the transcript.
+fn meeting_markdown(
+    meeting: &MeetingManifest,
+    summary: Option<&MeetingSummary>,
+    notes: &str,
+    transcript: &str,
+) -> String {
+    let mut markdown = format!(
+        "# {}\n\n{} at {} · {}\n",
+        meeting.title,
+        history_day_label(meeting.created_at_ms),
+        clock_time(meeting.created_at_ms),
+        meeting_length_label(meeting_duration(meeting))
+    );
+    if let Some(summary) = summary {
+        if !summary.points.is_empty() {
+            markdown.push_str("\n## Summary\n\n");
+            for point in &summary.points {
+                markdown.push_str(&format!("- {point}\n"));
+            }
+        }
+        if !summary.todos.is_empty() {
+            markdown.push_str("\n## To-dos\n\n");
+            for todo in &summary.todos {
+                markdown.push_str(&format!("- [ ] {todo}\n"));
+            }
+        }
+    }
+    if !notes.trim().is_empty() {
+        markdown.push_str("\n## My notes\n\n");
+        markdown.push_str(notes.trim());
+        markdown.push('\n');
+    }
+    // The transcript file starts with its own "# title" line.
+    let body = transcript
+        .strip_prefix('#')
+        .and_then(|rest| rest.split_once('\n'))
+        .map_or(transcript, |(_, body)| body)
+        .trim();
+    if !body.is_empty() {
+        markdown.push_str("\n## Transcript\n\n");
+        for line in body.lines().filter(|line| !line.trim().is_empty()) {
+            markdown.push_str(line.trim());
+            markdown.push_str("\n\n");
+        }
+    }
+    markdown
+}
+
+/// A file name for an exported meeting: its title without characters Finder dislikes,
+/// then the date.
+fn export_file_name(title: &str, created_at_ms: u64) -> String {
+    let cleaned: String = title
+        .chars()
+        .map(|character| match character {
+            '/' | ':' | '\\' | '\n' | '\r' | '\t' => ' ',
+            other => other,
+        })
+        .collect();
+    let cleaned = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let cleaned: String = cleaned.chars().take(60).collect();
+    let cleaned = if cleaned.is_empty() {
+        "Meeting".to_string()
+    } else {
+        cleaned
+    };
+    match local_time(created_at_ms) {
+        Some(fields) => format!(
+            "{cleaned} {:04}-{:02}-{:02}",
+            fields.tm_year + 1900,
+            fields.tm_mon + 1,
+            fields.tm_mday
+        ),
+        None => cleaned,
     }
 }
 
@@ -10464,9 +13455,9 @@ fn format_count(count: usize) -> String {
     grouped
 }
 
-/// Hello's own release number. The engine underneath keeps its upstream
-/// version (CARGO_PKG_VERSION) for local API and SDK compatibility.
-pub(crate) const APP_VERSION: &str = "1.0.10";
+/// Hello's release number, shown in the app and used for updates. Keep it equal to
+/// CFBundleShortVersionString in app/Info.plist and the version in Cargo.toml.
+pub(crate) const APP_VERSION: &str = "1.1.0";
 
 fn theme_index(theme: ColorTheme) -> usize {
     ColorTheme::ALL
@@ -10517,6 +13508,39 @@ fn profile_initials(name: &str) -> String {
         "?".to_string()
     } else {
         initials
+    }
+}
+
+/// Whether a point in the title bar is on one of Hello's buttons there (the sidebar
+/// button by the window buttons, the avatar on the right), so clicking it twice quickly
+/// doesn't also zoom the window.
+fn on_title_bar_button(position: gpui::Point<Pixels>, viewport: Size<Pixels>) -> bool {
+    let x = f32::from(position.x);
+    let sidebar_button = (68.0..=100.0).contains(&x);
+    let avatar = x >= f32::from(viewport.width) - 46.0;
+    sidebar_button || avatar
+}
+
+/// The small square button that hides or shows the sidebar.
+fn sidebar_toggle_button(id: &'static str) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .size(px(24.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(6.0))
+        .hover(|button| button.bg(rgb(crate::desktop_ui::NAV_HOVER)))
+        .child(crate::desktop_ui::navigation_icon(
+            NavigationIcon::Sidebar,
+            false,
+        ))
+}
+
+/// Opens a web address or a folder with the Mac's default app.
+fn open_externally(target: &str) {
+    if let Err(error) = ProcessCommand::new("/usr/bin/open").arg(target).spawn() {
+        tracing::warn!(%error, target, "could not open");
     }
 }
 
@@ -11148,60 +14172,31 @@ fn indicator_preview(style: IndicatorStyle, time: f32) -> AnyElement {
     }
 }
 
-/// "Oct 15" (this year) or "Oct 15, 2025".
-fn profile_date(timestamp_ms: u64) -> String {
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    let (Some(date), Some(now)) = (local_time(timestamp_ms), local_time(now_ms())) else {
-        return "earlier".into();
-    };
-    let month = MONTHS[date.tm_mon.rem_euclid(12) as usize];
-    if date.tm_year == now.tm_year {
-        format!("{month} {}", date.tm_mday)
-    } else {
-        format!("{month} {}, {}", date.tm_mday, date.tm_year + 1900)
-    }
-}
-
 fn render_profile_tiles(tiles: &[(Glyph, u32, &'static str, String)]) -> AnyElement {
     div()
         .flex_none()
         .flex()
         .flex_row()
         .gap_3()
-        .children(tiles.iter().cloned().map(|(icon, tint, label, value)| {
+        .children(tiles.iter().cloned().map(|(_, _, label, value)| {
             compact_panel()
                 .flex_1()
                 .min_w(px(0.0))
-                .px(px(14.0))
-                .py(px(12.0))
+                .px(px(16.0))
+                .py(px(14.0))
                 .flex()
-                .items_center()
-                .gap_3()
-                .child(glyph_badge(icon, 34.0, tint))
+                .flex_col()
+                .gap(px(3.0))
                 .child(
                     div()
-                        .min_w(px(0.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .child(
-                            div()
-                                .overflow_x_hidden()
-                                .truncate()
-                                .text_size(px(17.0))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(rgb(TEXT))
-                                .child(value),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .text_color(rgb(MUTED))
-                                .child(label),
-                        ),
+                        .overflow_x_hidden()
+                        .truncate()
+                        .text_size(px(20.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(TEXT))
+                        .child(value),
                 )
+                .child(small_caps(label.to_string()))
         }))
         .into_any_element()
 }
@@ -11273,7 +14268,191 @@ fn render_daily_words(insights: &HistoryInsights, today: i64) -> AnyElement {
         .into_any_element()
 }
 
-/// The apps you dictate into most, with each one's share.
+/// A page's big title, as the first thing on the page.
+fn page_title(title: String) -> AnyElement {
+    div()
+        .pb(px(18.0))
+        .text_size(px(26.0))
+        .font_weight(FontWeight::BOLD)
+        .text_color(rgb(TEXT))
+        .child(title)
+        .into_any_element()
+}
+
+/// The warm gradient banner the owner kept from the prototype. It stays dark with white
+/// text in both themes.
+fn sunset_banner(title: &'static str, body: String) -> AnyElement {
+    div()
+        .mb(px(22.0))
+        .rounded(px(14.0))
+        .px(px(28.0))
+        .py(px(24.0))
+        .bg(linear_gradient(
+            125.0,
+            linear_color_stop(gpui::rgb(0x7a3a2c), 0.0),
+            linear_color_stop(gpui::rgb(0x2a1d3d), 1.0),
+        ))
+        .child(
+            div()
+                .text_size(px(20.0))
+                .font_weight(FontWeight::BOLD)
+                .text_color(gpui::rgb(0xffffff))
+                .child(title),
+        )
+        .child(
+            div()
+                .mt(px(6.0))
+                .max_w(px(540.0))
+                .text_size(px(13.0))
+                .line_height(px(19.0))
+                .text_color(gpui::rgba(0xffffffd1))
+                .child(body),
+        )
+        .into_any_element()
+}
+
+/// Small capitals in the faint colour, as a label.
+fn small_caps(label: String) -> AnyElement {
+    div()
+        .text_size(px(11.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(FAINT))
+        .child(label.to_uppercase())
+        .into_any_element()
+}
+
+/// A section label above a list on Home.
+fn small_caps_label(label: String) -> AnyElement {
+    div()
+        .pt(px(18.0))
+        .pb(px(8.0))
+        .px(px(2.0))
+        .child(small_caps(label))
+        .into_any_element()
+}
+
+/// A plain list card: rows separated by thin lines.
+fn plain_list() -> Div {
+    div()
+        .w_full()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .rounded(px(PANEL_RADIUS))
+        .border_1()
+        .border_color(tone(LINE))
+        .bg(tone(SURFACE))
+        .overflow_hidden()
+}
+
+/// A stat card: a big number and a small-caps label. Callers may add lines below.
+fn stat_card(value: String, label: &'static str) -> Div {
+    compact_panel()
+        .flex_1()
+        .min_w_0()
+        .p_4()
+        .child(
+            div()
+                .text_size(px(24.0))
+                .font_weight(FontWeight::BOLD)
+                .text_color(rgb(TEXT))
+                .truncate()
+                .child(value),
+        )
+        .child(small_caps(label.to_string()))
+}
+
+/// One labelled bar: name, track and percent.
+fn bar_row(name: String, share: f32) -> AnyElement {
+    div()
+        .my(px(7.0))
+        .flex()
+        .items_center()
+        .gap(px(10.0))
+        .child(
+            div()
+                .w(px(150.0))
+                .flex_none()
+                .truncate()
+                .text_size(px(12.5))
+                .text_color(rgb(TEXT))
+                .child(name),
+        )
+        .child(
+            div()
+                .flex_1()
+                .h(px(8.0))
+                .rounded_full()
+                .bg(rgb(0x2a2a2f))
+                .overflow_hidden()
+                .child(
+                    div()
+                        .h_full()
+                        .w(relative(share))
+                        .rounded_full()
+                        .bg(rgb(ACCENT)),
+                ),
+        )
+        .child(
+            div()
+                .w(px(40.0))
+                .flex_none()
+                .text_right()
+                .text_size(px(12.0))
+                .text_color(rgb(MUTED))
+                .child(format!("{:.0}%", share * 100.0)),
+        )
+        .into_any_element()
+}
+
+/// A compact streak calendar: `weeks` columns of days, darker for more words.
+fn streak_grid(insights: &HistoryInsights, today: i64, weeks: i64, cell: f32) -> AnyElement {
+    let weekday = local_time(now_ms()).map_or(0, |fields| i64::from(fields.tm_wday.rem_euclid(7)));
+    let first = today - weekday - (weeks - 1) * 7;
+    let most = (0..weeks * 7)
+        .map(|offset| insights.words_on(first + offset))
+        .max()
+        .unwrap_or(0)
+        .max(1);
+    div()
+        .flex()
+        .gap(px(3.0))
+        .children((0..weeks).map(|week| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(3.0))
+                .children((0..7).map(move |day_of_week| {
+                    let day = first + week * 7 + day_of_week;
+                    let words = insights.words_on(day);
+                    let fill = if day > today {
+                        None
+                    } else if words == 0 {
+                        Some(rgb(0x2a2a2f))
+                    } else {
+                        let share = words as f32 / most as f32;
+                        Some(tinted(
+                            ACCENT,
+                            if share > 0.66 {
+                                1.0
+                            } else if share > 0.33 {
+                                0.75
+                            } else if share > 0.1 {
+                                0.55
+                            } else {
+                                0.35
+                            },
+                        ))
+                    };
+                    div()
+                        .size(px(cell))
+                        .rounded(px(3.0))
+                        .when_some(fill, |square, fill| square.bg(fill))
+                }))
+        }))
+        .into_any_element()
+}
+
 fn render_top_apps(insights: &HistoryInsights) -> AnyElement {
     let total = insights.dictations.max(1);
     let rows: Vec<AnyElement> = insights
@@ -11982,7 +15161,7 @@ impl AppWindow {
     }
 
     fn dictionary_editor(cx: &mut Context<Self>) -> DictionaryEditor {
-        let search = cx.new(|cx| TextInput::picker(cx, "Search dictionary", ""));
+        let search = cx.new(|cx| TextInput::picker(cx, "Search", ""));
         let changed = cx.subscribe(&search, |_, _, _: &TextChanged, cx| cx.notify());
         let plain = |placeholder: &'static str, cx: &mut Context<Self>| ProcessingInput {
             entity: cx.new(|cx| TextInput::new(cx, placeholder, "")),
@@ -12008,6 +15187,7 @@ impl AppWindow {
             form_open: false,
             editing: None,
             form_error: None,
+            tab: DictionaryTab::All,
         }
     }
 
@@ -12316,6 +15496,7 @@ impl AppWindow {
     }
 
     fn render_dictionary(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let snippets_page = self.pane == Pane::Snippets;
         let query = self
             .dictionary
             .search
@@ -12325,13 +15506,17 @@ impl AppWindow {
             .trim()
             .to_lowercase();
         let search = div()
-            .w(px(220.0))
+            .w(px(200.0))
             .child(self.dictionary.search.entity.clone());
-        let add = glyph_button(Glyph::Plus, "Add word")
+        let add = glyph_button(Glyph::Plus, "Add new")
             .id("dictionary-add")
-            .on_click(
-                cx.listener(|this, _, window, cx| this.open_dictionary_form(None, "", window, cx)),
-            );
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open_dictionary_form(None, "", window, cx);
+                if snippets_page {
+                    this.dictionary.snippet = true;
+                    this.dictionary.snippet_toggle.set_enabled(true);
+                }
+            }));
         let header_action = div()
             .flex()
             .items_center()
@@ -12343,19 +15528,33 @@ impl AppWindow {
             .dictionary
             .form_open
             .then(|| self.render_dictionary_form(window, cx));
-        let total = self.dictionary.dictionary.entries.len();
-        let entries: Vec<(usize, DictionaryEntry)> = self
+        let tab = self.dictionary.tab;
+        let of_page: Vec<(usize, DictionaryEntry)> = self
             .dictionary
             .dictionary
             .sorted()
             .into_iter()
+            .filter(|(_, entry)| entry.snippet == snippets_page)
+            .map(|(index, entry)| (index, entry.clone()))
+            .collect();
+        let total = of_page.len();
+        let learned_count = of_page.iter().filter(|(_, entry)| entry.learned).count();
+        let entries: Vec<(usize, DictionaryEntry)> = of_page
+            .into_iter()
+            .filter(|(_, entry)| {
+                snippets_page
+                    || match tab {
+                        DictionaryTab::All => true,
+                        DictionaryTab::Mine => !entry.learned,
+                        DictionaryTab::Learned => entry.learned,
+                    }
+            })
             .filter(|(_, entry)| {
                 query.is_empty()
                     || entry.phrase.to_lowercase().contains(&query)
                     || entry.heard_as.to_lowercase().contains(&query)
                     || entry.body.to_lowercase().contains(&query)
             })
-            .map(|(index, entry)| (index, entry.clone()))
             .collect();
         let shown = entries.len();
         let editing = self.dictionary.editing;
@@ -12364,36 +15563,41 @@ impl AppWindow {
             .enumerate()
             .map(|(position, (index, entry))| {
                 let detail = if entry.snippet {
-                    format!("Pastes: {}", entry.body.replace('\n', " \u{23ce} "))
+                    entry.body.replace('\n', " \u{23ce} ")
                 } else if entry.heard_as.trim().is_empty() {
                     "Spelled and capitalised as written".to_string()
+                } else if entry.learned {
+                    format!(
+                        "Learned from your fix of {}",
+                        entry.heard_as_list().join(", ")
+                    )
                 } else {
                     format!("Often heard as {}", entry.heard_as_list().join(", "))
                 };
                 let star_color = if entry.starred { TINT_ORANGE } else { FAINT };
+                let group: SharedString = format!("dictionary-row-{index}").into();
+                let keep = editing == Some(index);
+                let reveal = |button: gpui::Stateful<Div>, always: bool| {
+                    button.when(!always && !keep, |button| {
+                        button
+                            .invisible()
+                            .group_hover(group.clone(), |style| style.visible())
+                    })
+                };
                 div()
                     .id(("dictionary-entry", index))
+                    .group(group.clone())
                     .w_full()
-                    .px_3()
-                    .py(px(9.0))
+                    .px(px(14.0))
+                    .py(px(10.0))
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap_3()
                     .when(position + 1 < shown, |row| {
                         row.border_b_1().border_color(tone(LINE))
                     })
+                    .hover(|row| row.bg(rgb(crate::desktop_ui::NAV_HOVER)))
                     .when(editing == Some(index), |row| row.bg(tone(SURFACE_SELECTED)))
-                    .child(
-                        compact_button(glyph(Glyph::Star, 14.0, star_color))
-                            .id(("dictionary-star", index))
-                            .size(px(30.0))
-                            .px_0()
-                            .justify_center()
-                            .flex_none()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.toggle_dictionary_star(index, cx)
-                            })),
-                    )
                     .child(
                         div()
                             .flex_1()
@@ -12403,101 +15607,171 @@ impl AppWindow {
                             .gap(px(2.0))
                             .child(
                                 div()
-                                    .text_size(px(13.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(TEXT))
-                                    .truncate()
-                                    .child(entry.phrase.clone()),
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .when(entry.learned, |line| {
+                                        line.child(
+                                            div()
+                                                .text_size(px(12.0))
+                                                .text_color(rgb(TINT_ORANGE))
+                                                .child("\u{2726}"),
+                                        )
+                                    })
+                                    .child(
+                                        div()
+                                            .text_size(px(13.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(rgb(TEXT))
+                                            .truncate()
+                                            .child(entry.phrase.clone()),
+                                    ),
                             )
                             .child(
                                 div()
-                                    .text_size(px(11.0))
+                                    .text_size(px(11.5))
                                     .text_color(rgb(MUTED))
                                     .truncate()
                                     .child(detail),
                             ),
                     )
-                    .when(entry.snippet, |row| {
-                        row.child(
-                            chip("Snippet")
-                                .text_size(px(10.5))
-                                .text_color(rgb(TINT_TEAL)),
-                        )
-                    })
-                    .child(
+                    .child(reveal(
+                        compact_button(glyph(Glyph::Star, 14.0, star_color))
+                            .id(("dictionary-star", index))
+                            .size(px(28.0))
+                            .px_0()
+                            .justify_center()
+                            .flex_none()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.toggle_dictionary_star(index, cx)
+                            })),
+                        entry.starred,
+                    ))
+                    .child(reveal(
                         compact_button(glyph(Glyph::Pencil, 13.0, MUTED))
                             .id(("dictionary-edit", index))
-                            .size(px(30.0))
+                            .size(px(28.0))
                             .px_0()
                             .justify_center()
                             .flex_none()
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.open_dictionary_form(Some(index), "", window, cx)
                             })),
-                    )
-                    .child(
-                        compact_button("\u{00d7}")
+                        false,
+                    ))
+                    .child(reveal(
+                        compact_button(glyph(Glyph::Trash, 13.0, MUTED))
                             .id(("dictionary-remove", index))
-                            .size(px(30.0))
+                            .size(px(28.0))
                             .px_0()
                             .justify_center()
                             .flex_none()
-                            .text_size(px(14.0))
-                            .text_color(rgb(MUTED))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.remove_dictionary_entry(index, cx)
                             })),
-                    )
+                        false,
+                    ))
                     .into_any_element()
             })
             .collect::<Vec<_>>();
-        let list_subtitle: &'static str = if total == 0 {
-            "Add the names and terms Hello gets wrong."
-        } else {
-            "Starred entries come first in the recognition hints."
-        };
-        let list = compact_panel()
-            .child(compact_panel_header(
-                panel_title(Glyph::Book, TINT_INDIGO, "Words and snippets", list_subtitle),
-                Some(
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(rgb(FAINT))
-                        .child(if shown == total {
-                            format!("{total}")
-                        } else {
-                            format!("{shown} of {total}")
-                        })
-                        .into_any_element(),
-                ),
-            ))
-            .when(rows.is_empty(), |panel| {
-                panel.child(
-                    div()
-                        .px_4()
-                        .py_3()
-                        .border_t_1()
-                        .border_color(tone(LINE))
-                        .text_size(px(11.5))
-                        .text_color(rgb(FAINT))
-                        .child(if total == 0 {
-                            "No entries yet. Press Add word, or use Add to Dictionary on a dictation in History."
-                        } else {
-                            "Nothing matches your search."
-                        }),
+        let banner = (total == 0 && !self.dictionary.form_open).then(|| {
+            if snippets_page {
+                sunset_banner(
+                    "Say a phrase, paste a whole text",
+                    "Save an address, a sign-off or a link, then say its phrase while dictating \
+                     and Hello pastes the text."
+                        .into(),
                 )
-            })
-            .when(!rows.is_empty(), |panel| {
-                panel.child(div().border_t_1().border_color(tone(LINE)).children(rows))
-            });
+            } else {
+                sunset_banner(
+                    "Hello learns your words",
+                    "Add names, brands and terms Hello should spell your way. When you fix a \
+                     name right after dictating it, Hello adds it here by itself."
+                        .into(),
+                )
+            }
+        });
+        let tab_button = |label: String, which: DictionaryTab| {
+            let selected = which == tab;
+            div()
+                .id(SharedString::from(format!("dictionary-tab-{which:?}")))
+                .h(px(34.0))
+                .mr(px(18.0))
+                .flex()
+                .flex_col()
+                .justify_between()
+                .cursor_pointer()
+                .child(
+                    div()
+                        .pt(px(8.0))
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(if selected { TEXT } else { MUTED }))
+                        .child(label),
+                )
+                .child(div().h(px(2.0)).when(selected, |bar| bar.bg(rgb(TEXT))))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.dictionary.tab = which;
+                    cx.notify();
+                }))
+        };
+        let tabs = (!snippets_page && total > 0).then(|| {
+            div()
+                .flex()
+                .border_b_1()
+                .border_color(tone(LINE))
+                .child(tab_button("All".into(), DictionaryTab::All))
+                .child(tab_button("Added by you".into(), DictionaryTab::Mine))
+                .child(tab_button(
+                    if learned_count > 0 {
+                        format!("Learned \u{b7} {learned_count}")
+                    } else {
+                        "Learned".into()
+                    },
+                    DictionaryTab::Learned,
+                ))
+        });
+        let empty_message = if total == 0 {
+            None
+        } else if !query.is_empty() {
+            Some("Nothing matches your search.")
+        } else if tab == DictionaryTab::Learned {
+            Some("Nothing learned yet. Fix a name right after dictating it and it shows up here.")
+        } else if tab == DictionaryTab::Mine {
+            Some("Every word here was learned. Press Add new to add your own.")
+        } else {
+            None
+        };
+        let list = (total > 0).then(|| {
+            div()
+                .rounded(px(PANEL_RADIUS))
+                .border_1()
+                .border_color(tone(LINE))
+                .bg(tone(SURFACE))
+                .overflow_hidden()
+                .when_some(empty_message, |panel, message| {
+                    panel.child(
+                        div()
+                            .px_4()
+                            .py_4()
+                            .text_size(px(12.0))
+                            .text_color(rgb(MUTED))
+                            .child(message),
+                    )
+                })
+                .children(rows)
+        });
         let error = self.dictionary.error.clone();
         div()
             .size_full()
             .flex()
             .flex_col()
-            .child(pane_header_with_subtitle(
-                "Dictionary",
-                "Names, terms and snippets Hello should know. Kept on this Mac.",
+            .child(pane_header_with_action(
+                if snippets_page {
+                    "Snippets"
+                } else {
+                    "Dictionary"
+                },
                 Some(header_action),
             ))
             .child(
@@ -12517,6 +15791,7 @@ impl AppWindow {
                                 .flex()
                                 .flex_col()
                                 .gap_4()
+                                .children(banner)
                                 .children(form)
                                 .when_some(error, |content, error| {
                                     content.child(compact_panel().child(error_message(
@@ -12524,7 +15799,326 @@ impl AppWindow {
                                         error,
                                     )))
                                 })
-                                .child(list),
+                                .children(tabs)
+                                .children(list),
+                        ),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+impl AppWindow {
+    fn edit_transform(&mut self, slot: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let item = self
+            .settings
+            .transforms
+            .items
+            .get(slot)
+            .cloned()
+            .unwrap_or_default();
+        self.transform_name
+            .entity
+            .update(cx, |input, cx| input.set_text(&item.name, cx));
+        self.transform_instruction
+            .entity
+            .update(cx, |input, cx| input.set_text(&item.instruction, cx));
+        self.transform_editing = Some(slot);
+        self.transform_name.entity.focus_handle(cx).focus(window);
+        cx.notify();
+    }
+
+    fn save_transform(&mut self, cx: &mut Context<Self>) {
+        let Some(slot) = self.transform_editing else {
+            return;
+        };
+        let name = self
+            .transform_name
+            .entity
+            .read(cx)
+            .text()
+            .trim()
+            .to_string();
+        let instruction = self
+            .transform_instruction
+            .entity
+            .read(cx)
+            .text()
+            .trim()
+            .to_string();
+        self.update_settings(cx, |settings| {
+            let items = &mut settings.transforms.items;
+            while items.len() < crate::transforms::SLOTS {
+                items.push(crate::transforms::Transform::default());
+            }
+            items[slot] = crate::transforms::Transform { name, instruction };
+        });
+        self.transform_editing = None;
+        cx.notify();
+    }
+
+    fn render_transforms(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let _ = window;
+        let enabled = self.settings.transforms.enabled;
+        let ai_ready = crate::polish::ready();
+        let switch = div()
+            .id("transforms-enabled")
+            .flex()
+            .items_center()
+            .gap_2()
+            .cursor_pointer()
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(rgb(MUTED))
+                    .child("Use \u{2325}1 to \u{2325}9"),
+            )
+            .child(toggle(if enabled { 1.0 } else { 0.0 }))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.update_settings(cx, |settings| {
+                    settings.transforms.enabled = !settings.transforms.enabled
+                });
+            }))
+            .into_any_element();
+        let mut items = self.settings.transforms.items.clone();
+        items.resize(crate::transforms::SLOTS, Default::default());
+        let editing = self.transform_editing;
+        let clashes = self.transform_clashes;
+        let rows: Vec<AnyElement> = items
+            .into_iter()
+            .enumerate()
+            .map(|(slot, item)| {
+                let last = slot + 1 == crate::transforms::SLOTS;
+                if editing == Some(slot) {
+                    return div()
+                        .w_full()
+                        .px(px(14.0))
+                        .py(px(12.0))
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .when(!last, |row| row.border_b_1().border_color(tone(LINE)))
+                        .bg(tone(SURFACE_SELECTED))
+                        .child(self.transform_name.entity.clone())
+                        .child(
+                            div()
+                                .h(px(72.0))
+                                .child(self.transform_instruction.entity.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .justify_end()
+                                .gap_2()
+                                .child(compact_button("Cancel").id("transform-cancel").on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.transform_editing = None;
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(header_button("Save").id("transform-save").on_click(
+                                    cx.listener(|this, _, _, cx| this.save_transform(cx)),
+                                )),
+                        )
+                        .into_any_element();
+                }
+                let group: SharedString = format!("transform-row-{slot}").into();
+                div()
+                    .id(("transform", slot))
+                    .group(group.clone())
+                    .w_full()
+                    .px(px(14.0))
+                    .py(px(11.0))
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .when(!last, |row| row.border_b_1().border_color(tone(LINE)))
+                    .hover(|row| row.bg(rgb(crate::desktop_ui::NAV_HOVER)))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(38.0))
+                            .h(px(24.0))
+                            .rounded(px(6.0))
+                            .bg(rgb(0x2c2c31))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(TEXT_SOFT))
+                            .child(format!("\u{2325}{}", slot + 1)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(if item.name.is_empty() {
+                                        FAINT
+                                    } else {
+                                        TEXT
+                                    }))
+                                    .child(if item.name.is_empty() {
+                                        "Empty".to_string()
+                                    } else {
+                                        item.name.clone()
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(MUTED))
+                                    .truncate()
+                                    .child(item.instruction.clone()),
+                            )
+                            .when(clashes[slot], |column| {
+                                column.child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(rgb(crate::desktop_ui::TINT_ORANGE))
+                                        .child(format!(
+                                            "macOS also uses \u{2325}{} on this Mac. Change it in System Settings \u{203a} Keyboard \u{203a} Keyboard Shortcuts.",
+                                            slot + 1
+                                        )),
+                                )
+                            }),
+                    )
+                    .child(
+                        compact_button(glyph(Glyph::Pencil, 13.0, MUTED))
+                            .id(("transform-edit", slot))
+                            .size(px(28.0))
+                            .px_0()
+                            .justify_center()
+                            .flex_none()
+                            .invisible()
+                            .group_hover(group.clone(), |style| style.visible())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.edit_transform(slot, window, cx)
+                            })),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        let customised = self.settings.transforms.items != crate::transforms::defaults();
+        let notice = if !ai_ready {
+            Some(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(12.5))
+                            .text_color(rgb(MUTED))
+                            .child("Transforms use the AI model. Turn on AI polish in Settings › Dictation first."),
+                    )
+                    .child(
+                        header_button("Open Dictation settings")
+                            .id("transforms-open-polish")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.select_pane(Pane::Settings, cx)
+                            })),
+                    )
+                    .into_any_element(),
+            )
+        } else {
+            None
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(pane_header_with_action("Transforms", Some(switch)))
+            .child(
+                div()
+                    .id("transforms-scroll")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .px_8()
+                    .pt_1()
+                    .pb_7()
+                    .child(
+                        div().w_full().flex().justify_center().child(
+                            div()
+                                .w_full()
+                                .max_w(px(PANE_CONTENT_WIDTH))
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap_4()
+                                .child(sunset_banner(
+                                    "Rewrite any text with one key",
+                                    "Select text in any app and press \u{2325} with a number. The AI \
+                                     model on this Mac rewrites it in place. Press \u{2318}Z in the app \
+                                     to get the original back."
+                                        .into(),
+                                ))
+                                .children(notice)
+                                .child(
+                                    settings_panel().child(
+                                        settings_row(
+                                            "Rewrite selected text by voice",
+                                            "Select text, hold the shortcut and say what to do, like \u{201c}make this shorter\u{201d} or \u{201c}translate to English\u{201d}. Hello rewrites the selection instead of typing.",
+                                            toggle(if self.settings.transforms.voice { 1.0 } else { 0.0 }),
+                                        )
+                                        .id("transforms-voice")
+                                        .border_b_0()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.update_settings(cx, |settings| {
+                                                settings.transforms.voice = !settings.transforms.voice
+                                            });
+                                        })),
+                                    ),
+                                )
+                                .child(
+                                    div()
+                                        .rounded(px(PANEL_RADIUS))
+                                        .border_1()
+                                        .border_color(tone(LINE))
+                                        .bg(tone(SURFACE))
+                                        .overflow_hidden()
+                                        .flex()
+                                        .flex_col()
+                                        .children(rows),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_3()
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .text_size(px(11.5))
+                                                .text_color(rgb(FAINT))
+                                                .child(if enabled {
+                                                    "While this is on, \u{2325}1 to \u{2325}9 no longer type their symbols."
+                                                } else {
+                                                    "Off: \u{2325}1 to \u{2325}9 type their usual symbols. Turn on Use \u{2325}1 to \u{2325}9 above."
+                                                }),
+                                        )
+                                        .when(customised, |row| {
+                                            row.child(
+                                                compact_button("Reset to defaults")
+                                                    .id("transforms-reset")
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.transform_editing = None;
+                                                        this.update_settings(cx, |settings| {
+                                                            settings.transforms.items =
+                                                                crate::transforms::defaults()
+                                                        });
+                                                    })),
+                                            )
+                                        }),
+                                ),
                         ),
                     ),
             )
@@ -12540,10 +16134,14 @@ fn sample_dictionary() -> Dictionary {
     let mut sign_off = DictionaryEntry::new("my sign-off");
     sign_off.snippet = true;
     sign_off.body = "Best regards,\nDhruba Datta".into();
+    let mut tawhid = DictionaryEntry::new("Tawhid");
+    tawhid.heard_as = "Tohit".into();
+    tawhid.learned = true;
     Dictionary {
         entries: vec![
             DictionaryEntry::new("MinuteCampus"),
             dhruba,
+            tawhid,
             DictionaryEntry::new("Optify"),
             sign_off,
         ],
@@ -12687,6 +16285,23 @@ fn speaker_tint(speaker: Option<u32>) -> (u32, u32) {
         Some(id) if id > 0 => PALETTE[(id as usize - 1) % PALETTE.len()],
         _ => PALETTE[0],
     }
+}
+
+/// A failed or interrupted note's line in the list: what went wrong, in a few words.
+fn meeting_failure_label(meeting: &MeetingManifest) -> String {
+    let status = meeting_status(meeting.status);
+    let reason = match meeting.error.as_deref() {
+        Some(error) if meeting::is_permission_failure(error) => "Hello couldn't hear the call",
+        Some(_) if meeting.status == MeetingStatus::Failed => "open it to see why",
+        _ if meeting_duration(meeting) >= 1_000 => {
+            return format!(
+                "{status} after {}",
+                meeting_length_label(meeting_duration(meeting))
+            );
+        }
+        _ => "nothing was recorded",
+    };
+    format!("{status}: {reason}")
 }
 
 fn meeting_status(status: MeetingStatus) -> &'static str {
@@ -12958,6 +16573,71 @@ mod tests {
     use std::fs;
 
     use super::*;
+
+    #[test]
+    fn a_second_click_on_a_menu_button_closes_the_menu() {
+        let press = |x: f32, y: f32| {
+            gpui::ClickEvent::Mouse(gpui::MouseClickEvent {
+                down: MouseDownEvent {
+                    position: gpui::point(px(x), px(y)),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+        };
+        let closed_here = Some((MenuKey::HomeRow(7), gpui::point(px(40.0), px(12.0))));
+        // The press that closed the ⋯ menu is the click on its own button: stay closed.
+        assert!(click_closed_menu(
+            closed_here,
+            MenuKey::HomeRow(7),
+            &press(40.0, 12.0)
+        ));
+        // A later click on the button opens it again.
+        assert!(!click_closed_menu(
+            None,
+            MenuKey::HomeRow(7),
+            &press(40.0, 12.0)
+        ));
+        // Closing one menu by clicking another menu's button opens that other menu.
+        assert!(!click_closed_menu(
+            closed_here,
+            MenuKey::HomeRow(8),
+            &press(40.0, 12.0)
+        ));
+        assert!(!click_closed_menu(
+            closed_here,
+            MenuKey::HistoryApps,
+            &press(40.0, 12.0)
+        ));
+        // A click somewhere else does not count.
+        assert!(!click_closed_menu(
+            closed_here,
+            MenuKey::HomeRow(7),
+            &press(90.0, 12.0)
+        ));
+        // Keyboard clicks never close a menu.
+        assert!(!click_closed_menu(
+            closed_here,
+            MenuKey::HomeRow(7),
+            &gpui::ClickEvent::Keyboard(Default::default())
+        ));
+    }
+
+    #[test]
+    fn title_bar_buttons_do_not_zoom_the_window() {
+        let viewport = gpui::size(px(1040.0), px(700.0));
+        let at = |x: f32| gpui::point(px(x), px(14.0));
+        assert!(on_title_bar_button(at(84.0), viewport), "sidebar button");
+        assert!(on_title_bar_button(at(1020.0), viewport), "avatar");
+        assert!(
+            !on_title_bar_button(at(400.0), viewport),
+            "empty title bar zooms"
+        );
+        assert!(
+            !on_title_bar_button(at(30.0), viewport),
+            "window buttons are macOS's"
+        );
+    }
     use crate::personal_commands::StatusExecution;
 
     fn editor_fixture(window: &mut Window, cx: &mut Context<AppWindow>) -> AppWindow {
@@ -13354,6 +17034,18 @@ mod tests {
     }
 
     #[test]
+    fn history_rows_stop_at_a_word() {
+        assert_eq!(history_preview("Make it\nlife."), "Make it life.");
+        let long = "Make sure all the company you know, like every product we add based on the company and its brand";
+        let preview = history_preview(long);
+        assert!(preview.ends_with('\u{2026}'));
+        assert!(preview.chars().count() <= HISTORY_PREVIEW_CHARS + 1);
+        let shown = preview.trim_end_matches('\u{2026}');
+        assert!(long.starts_with(shown));
+        assert_eq!(long.as_bytes()[shown.len()], b' ', "cut between words");
+    }
+
+    #[test]
     fn command_model_failure_has_recovery_without_blocking_dictation() {
         assert!(command_model_notice(&CommandModelStatus::Ready).is_none());
         assert!(command_model_notice(&CommandModelStatus::Disabled).is_none());
@@ -13370,7 +17062,7 @@ mod tests {
 
     #[test]
     fn opening_the_app_prioritizes_settings_and_missing_permissions() {
-        assert_eq!(Pane::default(), Pane::Settings);
+        assert_eq!(Pane::default(), Pane::Home);
         let ready = SetupStatus {
             microphone: PermissionState::Ready,
             input_monitoring: PermissionState::Ready,
@@ -13671,21 +17363,82 @@ mod tests {
     }
 
     #[test]
+    fn meeting_transcript_markdown_becomes_named_lines() {
+        let markdown = "# Pricing review\n\n**00:00 Dhruba**  Let's settle the price.\n**00:06 Others**  Eight dollars a seat.\n\nnot a line\n";
+        assert_eq!(
+            transcript_from_markdown(markdown),
+            "Dhruba: Let's settle the price.\nOthers: Eight dollars a seat.\n"
+        );
+    }
+
+    #[test]
+    fn exported_meetings_have_safe_names_and_every_part() {
+        assert!(export_file_name("Design: Q3 / plan", 0).starts_with("Design Q3 plan"));
+        assert!(export_file_name("", 0).starts_with("Meeting"));
+        let meeting: MeetingManifest = serde_json::from_value(serde_json::json!({
+            "schema_version": 1, "id": "m", "title": "Pricing review", "status": "complete",
+            "created_at_ms": 0, "ended_at_ms": 60_000, "duration_ms": 60_000,
+            "system": {"file": "s.wav", "samples": 0, "dropped_packets": 0},
+            "microphone": {"file": "m.wav", "samples": 0, "dropped_packets": 0}
+        }))
+        .unwrap();
+        let summary = MeetingSummary {
+            title: "Pricing review".into(),
+            points: vec!["$8 a seat.".into()],
+            todos: vec!["Rina updates the page.".into()],
+            created_at_ms: 0,
+        };
+        let markdown = meeting_markdown(
+            &meeting,
+            Some(&summary),
+            "Call the bank.",
+            "# Pricing review\n\n**00:00 You**  Hello.\n",
+        );
+        assert!(markdown.starts_with("# Pricing review\n"));
+        assert!(markdown.contains("## Summary\n\n- $8 a seat.\n"));
+        assert!(markdown.contains("## To-dos\n\n- [ ] Rina updates the page.\n"));
+        assert!(markdown.contains("## My notes\n\nCall the bank.\n"));
+        assert!(markdown.contains("## Transcript\n\n**00:00 You**  Hello.\n"));
+        assert_eq!(markdown.matches("# Pricing review").count(), 1);
+    }
+
+    #[test]
+    fn settings_pages_open_in_the_sheet_over_the_last_page() {
+        let sheet: Vec<Pane> = Pane::all(false)
+            .into_iter()
+            .filter(|pane| pane.is_sheet())
+            .collect();
+        assert_eq!(
+            sheet,
+            Pane::SHEET_TABS
+                .iter()
+                .map(|(tab, _)| *tab)
+                .collect::<Vec<_>>(),
+            "every sheet page has a tab, in the same order"
+        );
+        assert!(!Pane::Home.is_sheet() && !Pane::History.is_sheet());
+    }
+
+    #[test]
     fn production_navigation_keeps_commands_available_as_an_opt_in() {
         assert_eq!(
             Pane::all(false),
             vec![
+                Pane::Home,
+                Pane::Meetings,
                 Pane::Profile,
-                Pane::General,
-                Pane::Settings,
                 Pane::Dictionary,
+                Pane::Snippets,
+                Pane::Transforms,
+                Pane::History,
                 Pane::Modes,
                 Pane::Commands,
                 Pane::Typing,
-                Pane::Meetings,
-                Pane::History,
+                Pane::General,
+                Pane::Settings,
                 Pane::Appearance,
                 Pane::Sounds,
+                Pane::Account,
             ]
         );
     }
@@ -13695,17 +17448,21 @@ mod tests {
         assert_eq!(
             Pane::all(true),
             vec![
+                Pane::Home,
+                Pane::Meetings,
                 Pane::Profile,
-                Pane::General,
-                Pane::Settings,
                 Pane::Dictionary,
+                Pane::Snippets,
+                Pane::Transforms,
+                Pane::History,
                 Pane::Modes,
                 Pane::Commands,
                 Pane::Typing,
-                Pane::Meetings,
-                Pane::History,
+                Pane::General,
+                Pane::Settings,
                 Pane::Appearance,
                 Pane::Sounds,
+                Pane::Account,
                 Pane::HudLab,
                 Pane::Activity,
             ]

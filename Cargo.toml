@@ -1,8 +1,11 @@
 [package]
 name = "voice-control"
-version = "2.1.25"
+version = "1.1.0"
 edition = "2024"
 default-run = "voice-control"
+description = "Hello: private, on-device dictation and meeting notes for the Mac, from Minute Campus."
+authors = ["Minute Campus"]
+homepage = "https://hello.minutecampus.com"
 license = "MIT"
 repository = "https://github.com/dhruba-datta/hello"
 

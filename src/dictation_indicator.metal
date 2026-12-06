@@ -27,6 +27,10 @@ struct Uniforms {
     float completion;
     float recording_flash;
     float indicator_style;
+    // The moment transcribing began and the voice level then, so the Wave bars can
+    // hold the shape they had when the key was let go.
+    float freeze_time;
+    float freeze_level;
 };
 
 struct VertexOutput {
@@ -114,35 +118,52 @@ float shimmer(float x, float half_width, float time) {
     return exp2(-offset * offset);
 }
 
-// Wave: bars that follow the voice, collapsing into dots with a shimmer
-// sweep while transcribing.
+// A small arc that turns, like a loading spinner.
+float spinner(float2 point, float2 center, float radius, float stroke, float time) {
+    float2 offset = point - center;
+    float ring = abs(length(offset) - radius) - stroke * 0.5;
+    float along = fract(atan2(offset.y, offset.x) / (2.0 * M_PI_F) - time * 1.25);
+    // A bright head and a tail that fades, covering about three quarters of the circle.
+    float tail = smoothstep(0.0, 0.72, along) * step(along, 0.74);
+    return coverage(ring, max(fwidth(ring), 0.35)) * tail;
+}
+
+// Wave: bars that follow the voice. When the key is let go they freeze in the shape they
+// had, dim, slide left, and a small spinner turns at the right end while Hello works.
 void draw_wave(thread float4 &result, float2 point, float shape, float clarity,
                constant Uniforms &uniforms) {
     const float bar_count = 9.0;
     const float bar_width = 2.4;
     const float bar_pitch = 5.0;
+    const float spinner_space = 9.0;
     float processing = clamp(uniforms.processing, 0.0, 1.0);
     float half_slots = (bar_count - 1.0) * 0.5;
-    float slot = clamp(round(point.x / bar_pitch), -half_slots, half_slots);
+    float2 bars_point = point + float2(spinner_space * processing, 0.0);
+    float slot = clamp(round(bars_point.x / bar_pitch), -half_slots, half_slots);
     float envelope = 1.0 - abs(slot) / half_slots * 0.55;
-    float time = uniforms.time;
-    float level = voice_level(uniforms);
+    // While processing, the bars keep the time and level of the moment the key was let go.
+    float time = mix(uniforms.time, uniforms.freeze_time, step(0.001, processing));
+    float live_level = voice_level(uniforms);
+    float frozen_level = max(uniforms.freeze_level, 0.32);
+    float level = mix(live_level, frozen_level, step(0.001, processing));
     float jitter = 0.6 + 0.4 * sin(time * 14.0 + slot * 1.7);
     float idle = 0.1 + 0.05 * sin(time * 3.0 + slot);
-    float speaking = max(idle, level * envelope * jitter);
-    float glint = shimmer(slot * bar_pitch, uniforms.width * 0.5, time);
-    float thinking = 0.02 + 0.16 * glint;
-    float amount = mix(speaking, thinking, processing);
+    float amount = max(idle, level * envelope * jitter);
     float min_height = 2.4;
     float max_height = uniforms.height - 8.0;
     float bar_height = min_height + (max_height - min_height) * amount;
     float bar_distance = rounded_box(
-        point - float2(slot * bar_pitch, 0.0),
+        bars_point - float2(slot * bar_pitch, 0.0),
         float2(bar_width * 0.5, bar_height * 0.5),
         bar_width * 0.5);
     float bar = coverage(bar_distance, max(fwidth(bar_distance), 0.3)) * shape;
-    float brightness = mix(0.96, 0.3 + 0.7 * glint, processing);
+    float brightness = mix(0.96, 0.4, processing);
     composite(result, content_color(uniforms), bar * brightness * clarity);
+
+    float2 spinner_center = float2(uniforms.width * 0.5 - 11.0, 0.0);
+    float arc = spinner(point, spinner_center, 4.4, 1.6, uniforms.time);
+    float entrance = smoothstep(0.35, 1.0, processing);
+    composite(result, content_color(uniforms), arc * entrance * shape * clarity);
 }
 
 // Orb: a color-shifting glow that swells with the voice; a spinning arc

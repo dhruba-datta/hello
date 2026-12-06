@@ -12,7 +12,6 @@ fn main() {
     assert!(output.status.success(), "xcode-select -p failed");
     let developer_dir = String::from_utf8(output.stdout).expect("Xcode path must be UTF-8");
     compile_apple_speech_bridge();
-    compile_indicator_shader();
     compile_permission_guide();
     println!("cargo:rustc-link-arg=-Wl,-rpath,/usr/lib/swift");
     for runtime in ["swift-5.5/macosx", "swift/macosx"] {
@@ -73,31 +72,4 @@ fn compile_apple_speech_bridge() {
     println!("cargo:rustc-link-arg={}", object.display());
     println!("cargo:rustc-link-lib=framework=AVFAudio");
     println!("cargo:rustc-link-lib=framework=Speech");
-}
-
-fn compile_indicator_shader() {
-    let manifest_dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
-    let output_dir = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
-    let source = manifest_dir.join("src/dictation_indicator.metal");
-    let air = output_dir.join("dictation_indicator.air");
-    let library = output_dir.join("dictation_indicator.metallib");
-    println!("cargo:rerun-if-changed={}", source.display());
-
-    let metal = Command::new("xcrun")
-        .args(["--sdk", "macosx", "metal", "-c"])
-        .arg(&source)
-        .arg("-o")
-        .arg(&air)
-        .status()
-        .expect("xcrun metal is required to build the dictation indicator");
-    assert!(metal.success(), "Metal shader compilation failed");
-
-    let metallib = Command::new("xcrun")
-        .args(["--sdk", "macosx", "metallib"])
-        .arg(&air)
-        .arg("-o")
-        .arg(&library)
-        .status()
-        .expect("xcrun metallib is required to build the dictation indicator");
-    assert!(metallib.success(), "Metal library creation failed");
 }

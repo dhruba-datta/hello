@@ -297,17 +297,51 @@ impl HistoryStore {
         )
     }
 
+    #[cfg(test)]
     pub fn search(&self, query: &str, now_ms: u64) -> Vec<&HistoryEntry> {
+        self.search_in_app(query, None, now_ms)
+    }
+
+    /// Like [`Self::search`], limited to dictations into `application` when one is given.
+    pub fn search_in_app(
+        &self,
+        query: &str,
+        application: Option<&str>,
+        now_ms: u64,
+    ) -> Vec<&HistoryEntry> {
         let needle = query.trim().to_lowercase();
+        self.retained(now_ms)
+            .filter(|entry| {
+                application.is_none_or(|wanted| entry.application.as_deref() == Some(wanted))
+            })
+            .filter(|entry| needle.is_empty() || entry.matches(&needle))
+            .take(MAX_SEARCH_RESULTS)
+            .collect()
+    }
+
+    /// The apps dictated into, with how many retained entries each has, most used first.
+    pub fn applications(&self, now_ms: u64) -> Vec<(String, usize)> {
+        let mut counts: Vec<(String, usize)> = Vec::new();
+        for application in self
+            .retained(now_ms)
+            .filter_map(|entry| entry.application.as_deref())
+        {
+            match counts.iter_mut().find(|(name, _)| name == application) {
+                Some((_, count)) => *count += 1,
+                None => counts.push((application.to_string(), 1)),
+            }
+        }
+        counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        counts
+    }
+
+    fn retained(&self, now_ms: u64) -> impl Iterator<Item = &HistoryEntry> {
         let cutoff = self
             .retention
             .max_age_ms()
             .map(|max_age| now_ms.saturating_sub(max_age));
         self.entries()
-            .filter(|entry| cutoff.is_none_or(|cutoff| entry.timestamp_ms >= cutoff))
-            .filter(|entry| needle.is_empty() || entry.matches(&needle))
-            .take(MAX_SEARCH_RESULTS)
-            .collect()
+            .filter(move |entry| cutoff.is_none_or(|cutoff| entry.timestamp_ms >= cutoff))
     }
 
     fn expire(&mut self, now_ms: u64) {
@@ -444,11 +478,20 @@ impl History {
 
     /// Bounded snapshot of matching entries, newest first.
     pub fn search(&self, query: &str) -> Vec<HistoryEntry> {
+        self.search_in_app(query, None)
+    }
+
+    /// Bounded snapshot of matching entries into one app (any app when `None`).
+    pub fn search_in_app(&self, query: &str, application: Option<&str>) -> Vec<HistoryEntry> {
         self.locked()
-            .search(query, now_ms())
+            .search_in_app(query, application, now_ms())
             .into_iter()
             .cloned()
             .collect()
+    }
+
+    pub fn applications(&self) -> Vec<(String, usize)> {
+        self.locked().applications(now_ms())
     }
 
     fn locked(&self) -> std::sync::MutexGuard<'_, HistoryStore> {
@@ -488,6 +531,132 @@ pub struct HistoryInsights {
     pub applications: Vec<(String, usize)>,
     /// Words per local calendar day (days since the epoch), oldest first.
     pub daily_words: Vec<(i64, usize)>,
+    /// Words written in Bangla script.
+    pub bangla_words: usize,
+    /// Dictations the local AI changed before they were pasted.
+    pub polished: usize,
+}
+
+/// A rough kind of app, so Insights can say where dictation is used at a glance.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AppKind {
+    Ai,
+    Chat,
+    Email,
+    Code,
+    Writing,
+    Browser,
+    Other,
+}
+
+impl AppKind {
+    /// Sorts an app into a kind by its name. Unknown apps are `Other`.
+    pub fn of(application: &str) -> Self {
+        let name = application.to_lowercase();
+        let any = |words: &[&str]| words.iter().any(|word| name.contains(word));
+        if any(&[
+            "claude",
+            "chatgpt",
+            "gemini",
+            "perplexity",
+            "copilot",
+            "grok",
+            "deepseek",
+        ]) {
+            Self::Ai
+        } else if any(&[
+            "whatsapp",
+            "slack",
+            "messages",
+            "discord",
+            "telegram",
+            "teams",
+            "messenger",
+            "signal",
+            "zoom",
+            "skype",
+            "wechat",
+            "viber",
+        ]) {
+            Self::Chat
+        } else if any(&[
+            "mail",
+            "outlook",
+            "spark",
+            "superhuman",
+            "mimestream",
+            "thunderbird",
+        ]) {
+            Self::Email
+        } else if any(&[
+            "code",
+            "xcode",
+            "cursor",
+            "terminal",
+            "iterm",
+            "warp",
+            "zed",
+            "antigravity",
+            "intellij",
+            "pycharm",
+            "webstorm",
+            "android studio",
+            "sublime",
+            "ghostty",
+            "kitty",
+            "alacritty",
+            "windsurf",
+        ]) {
+            Self::Code
+        } else if any(&[
+            "notion",
+            "pages",
+            "word",
+            "textedit",
+            "notes",
+            "obsidian",
+            "bear",
+            "craft",
+            "docs",
+            "ulysses",
+            "drafts",
+            "stickies",
+            "evernote",
+            "keynote",
+            "numbers",
+            "excel",
+            "powerpoint",
+            "reminders",
+            "calendar",
+            "freeform",
+            "journal",
+        ]) {
+            Self::Writing
+        } else if any(&[
+            "safari", "chrome", "firefox", "arc", "edge", "brave", "vivaldi", "orion",
+        ]) {
+            Self::Browser
+        } else {
+            Self::Other
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ai => "AI assistants",
+            Self::Chat => "Messages and chat",
+            Self::Email => "Email",
+            Self::Code => "Code and terminal",
+            Self::Writing => "Writing and notes",
+            Self::Browser => "Web browser",
+            Self::Other => "Other apps",
+        }
+    }
+}
+
+/// Whether a word is written in Bangla script.
+fn is_bangla_word(word: &str) -> bool {
+    word.chars().any(|c| ('\u{0980}'..='\u{09FF}').contains(&c))
 }
 
 /// The local calendar day of a timestamp, counted in days since 1970.
@@ -512,6 +681,17 @@ impl HistoryInsights {
         let mut applications: Vec<(&str, usize)> = Vec::new();
         for entry in entries {
             let words = entry.final_text.split_whitespace().count();
+            insights.bangla_words += entry
+                .final_text
+                .split_whitespace()
+                .filter(|word| is_bangla_word(word))
+                .count();
+            if entry.processing.as_ref().is_some_and(|processing| {
+                processing.profile == "AI polish" && processing.fallback.is_none()
+            }) && entry.final_text.trim() != entry.raw_text.trim()
+            {
+                insights.polished += 1;
+            }
             insights.dictations += 1;
             insights.words += words;
             insights.longest_words = insights.longest_words.max(words);
@@ -561,6 +741,29 @@ impl HistoryInsights {
         insights
     }
 
+    /// Dictations per kind of app, most used first, leaving out kinds never used.
+    pub fn app_kinds(&self) -> Vec<(AppKind, usize)> {
+        let mut kinds: Vec<(AppKind, usize)> = Vec::new();
+        for (name, count) in &self.applications {
+            let kind = AppKind::of(name);
+            match kinds.iter_mut().find(|(known, _)| *known == kind) {
+                Some((_, total)) => *total += count,
+                None => kinds.push((kind, *count)),
+            }
+        }
+        kinds.sort_by(|left, right| right.1.cmp(&left.1));
+        kinds
+    }
+
+    /// The share of words in Bangla script, from 0 to 1.
+    pub fn bangla_share(&self) -> f32 {
+        if self.words == 0 {
+            0.0
+        } else {
+            self.bangla_words as f32 / self.words as f32
+        }
+    }
+
     pub fn words_on(&self, day: i64) -> usize {
         self.daily_words
             .iter()
@@ -583,6 +786,23 @@ impl HistoryInsights {
             day -= 1;
         }
         streak
+    }
+
+    /// The most days in a row with at least one dictation.
+    pub fn longest_streak(&self) -> usize {
+        let mut longest = 0;
+        let mut run = 0;
+        let mut previous: Option<i64> = None;
+        for (day, _) in &self.daily_words {
+            run = if previous == Some(day - 1) {
+                run + 1
+            } else {
+                1
+            };
+            longest = longest.max(run);
+            previous = Some(*day);
+        }
+        longest
     }
 
     /// Speaking speed in words per minute, when any entry recorded its duration.
@@ -617,7 +837,7 @@ mod tests {
             kind: HistoryKind::Dictation,
             raw_text: format!("raw {text}"),
             final_text: text.to_string(),
-            application: Some("Zed".into()),
+            application: Some("Xcode".into()),
             processing: Some(HistoryProcessing {
                 profile: "Messages".into(),
                 latency_ms: 120,
@@ -627,6 +847,82 @@ mod tests {
             inference_ms: 80,
             total_ms: 1_100,
         }
+    }
+
+    #[test]
+    fn insights_count_languages_ai_fixes_and_kinds_of_apps() {
+        let entry = |text: &str, application: &str, polished: bool| HistoryEntry {
+            id: 1,
+            timestamp_ms: 1_000,
+            kind: HistoryKind::Dictation,
+            raw_text: "raw".into(),
+            final_text: text.into(),
+            application: Some(application.into()),
+            processing: polished.then(|| HistoryProcessing {
+                profile: "AI polish".into(),
+                latency_ms: 400,
+                fallback: None,
+            }),
+            audio_ms: 0,
+            inference_ms: 0,
+            total_ms: 0,
+        };
+        let entries = [
+            entry("আমি ভালো আছি today", "WhatsApp", false),
+            entry("ship it", "Claude", true),
+            entry("fix the build", "Claude", false),
+            entry("hello", "Mail", false),
+        ];
+        let insights = HistoryInsights::from_entries(&entries);
+        assert_eq!(insights.bangla_words, 3);
+        assert_eq!(insights.words, 10);
+        assert!((insights.bangla_share() - 0.3).abs() < 1e-6);
+        assert_eq!(insights.polished, 1);
+        assert_eq!(
+            insights.app_kinds(),
+            [(AppKind::Ai, 2), (AppKind::Chat, 1), (AppKind::Email, 1)]
+        );
+        assert_eq!(AppKind::of("Visual Studio Code"), AppKind::Code);
+        assert_eq!(AppKind::of("Google Chrome"), AppKind::Browser);
+        assert_eq!(AppKind::of("Finder"), AppKind::Other);
+        let days = HistoryInsights {
+            daily_words: vec![(10, 1), (11, 4), (12, 2), (20, 3), (21, 1)],
+            ..HistoryInsights::default()
+        };
+        assert_eq!(days.longest_streak(), 3);
+    }
+
+    #[test]
+    fn filters_by_app_and_counts_apps() {
+        let path = temp_path("apps");
+        let mut store = HistoryStore::open(path, HistoryRetention::Week, 1_000);
+        let into = |text: &str, application: Option<&str>| HistoryDraft {
+            application: application.map(Into::into),
+            ..draft(text)
+        };
+        store.record(into("one", Some("Slack")), 1_000).unwrap();
+        store.record(into("two", Some("Claude")), 2_000).unwrap();
+        store.record(into("three", Some("Claude")), 3_000).unwrap();
+        store.record(into("four", None), 4_000).unwrap();
+        let texts = |entries: Vec<&HistoryEntry>| {
+            entries
+                .into_iter()
+                .map(|entry| entry.final_text.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            texts(store.search_in_app("", Some("Claude"), 5_000)),
+            ["three", "two"]
+        );
+        assert_eq!(
+            texts(store.search_in_app("one", Some("Claude"), 5_000)),
+            [] as [&str; 0]
+        );
+        assert_eq!(store.search("", 5_000).len(), 4);
+        assert_eq!(
+            store.applications(5_000),
+            [("Claude".to_string(), 2), ("Slack".to_string(), 1)]
+        );
     }
 
     #[test]
@@ -876,7 +1172,7 @@ mod tests {
         store.record(draft("other text"), 2_000).unwrap();
 
         assert_eq!(store.search("hello world", 2_000).len(), 1);
-        assert_eq!(store.search("zed", 2_000).len(), 2);
+        assert_eq!(store.search("xcode", 2_000).len(), 2);
         assert_eq!(store.search("messages", 2_000).len(), 2);
         assert_eq!(store.search("absent", 2_000).len(), 0);
         assert_eq!(

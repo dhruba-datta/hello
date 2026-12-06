@@ -14,11 +14,13 @@ pub enum DeveloperHudState {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, clap::ValueEnum)]
 #[serde(rename_all = "kebab-case")]
 pub enum DeveloperPane {
+    Home,
     Settings,
     General,
     Appearance,
     Sounds,
     Profile,
+    Account,
     #[serde(alias = "replacements")]
     #[value(alias = "replacements")]
     Modes,
@@ -26,6 +28,8 @@ pub enum DeveloperPane {
     HudLab,
     Commands,
     Dictionary,
+    Snippets,
+    Transforms,
     Typing,
     Meetings,
     Activity,

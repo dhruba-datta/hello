@@ -709,8 +709,8 @@ fn default_manifest() -> Manifest {
             "Speak naturally; this is the minimal pair for key home.",
         ),
         (
-            "open-zed",
-            "open zed",
+            "open-xcode",
+            "open xcode",
             "Say the application command at your normal command volume.",
         ),
         (
@@ -720,7 +720,7 @@ fn default_manifest() -> Manifest {
         ),
         (
             "application-chain",
-            "open zed go down three select right two",
+            "open xcode go down three select right two",
             "Chain an application command with two keyboard commands.",
         ),
         (

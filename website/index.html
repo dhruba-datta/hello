@@ -53,6 +53,7 @@
       </a>
 
       <nav class="nav-links" aria-label="Sections">
+        <a href="#tour">Tour</a>
         <a href="#features">Features</a>
         <a href="#bangla">Bangla</a>
         <a href="#notetaker">Notetaker</a>
@@ -72,6 +73,7 @@
     </div>
 
     <div class="mobile-menu" id="site-menu" hidden>
+      <a href="#tour">Tour</a>
       <a href="#features">Features</a>
       <a href="#bangla">Bangla and English</a>
       <a href="#notetaker">Notetaker</a>
@@ -90,7 +92,7 @@
         <div class="hero-copy">
           <p class="pill reveal">
             <span class="pill-dot" aria-hidden="true"></span>
-            Version 1.0.10 · For Mac
+            Version 1.1.0 · For Mac
           </p>
           <h1 class="reveal" id="hero-title">Speak. <span class="grad">Hello</span> types.</h1>
           <p class="lede reveal">
@@ -193,6 +195,30 @@
       </div>
     </section>
 
+    <!-- Tour -->
+    <section class="section" id="tour" aria-labelledby="tour-title">
+      <div class="wrap">
+        <header class="section-head reveal">
+          <p class="eyebrow">Tour</p>
+          <h2 id="tour-title">One calm window for all of it.</h2>
+          <p class="sub">Your dictations, meeting notes, stats and tools, in a simple sidebar. Light, dark, or following your Mac.</p>
+        </header>
+        <div class="shots reveal">
+          <div class="spec-tabs shots-tabs" role="tablist" aria-label="App screens">
+            <button type="button" role="tab" id="shot-tab-home" data-shot="home" aria-controls="shot-panel" aria-selected="true" tabindex="0">Home</button>
+            <button type="button" role="tab" id="shot-tab-meetings" data-shot="meetings" aria-controls="shot-panel" aria-selected="false" tabindex="-1">Notetaker</button>
+            <button type="button" role="tab" id="shot-tab-insights" data-shot="insights" aria-controls="shot-panel" aria-selected="false" tabindex="-1">Insights</button>
+            <button type="button" role="tab" id="shot-tab-transforms" data-shot="transforms" aria-controls="shot-panel" aria-selected="false" tabindex="-1">Transforms</button>
+            <button type="button" role="tab" id="shot-tab-history" data-shot="history" aria-controls="shot-panel" aria-selected="false" tabindex="-1">History</button>
+          </div>
+          <figure class="shot" role="tabpanel" id="shot-panel" aria-labelledby="shot-tab-home">
+            <img id="shot-img" src="assets/screens/home.jpg" width="1600" height="1077" alt="Hello's Home page: today's dictations, a streak and words-per-minute card, and a Notetaker strip." loading="lazy" decoding="async" />
+            <figcaption id="shot-caption">Home: today's dictations with Copy on every row, your streak, speed and time saved.</figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
     <!-- Features -->
     <section class="section" id="features" aria-labelledby="features-title">
       <div class="wrap">
@@ -230,6 +256,7 @@
               <li>“number one … number two …” makes a list</li>
               <li>Adds a full stop when you stop mid-sentence</li>
               <li>“।” after Bangla, and digits as ১২৩ or 123</li>
+              <li>“press enter” at the end sends the message</li>
             </ul>
           </article>
 
@@ -285,6 +312,7 @@
               <li>Words, names and terms</li>
               <li>“Often heard as” corrections</li>
               <li>Snippets: a phrase pastes a saved text</li>
+              <li>Learns words you fix after a dictation</li>
               <li>Add straight from History</li>
             </ul>
           </article>
@@ -308,7 +336,7 @@
               </span>
               <h3>Hands-free lock</h3>
             </div>
-            <p>Double-tap Option to keep recording without holding the key. Useful for longer thoughts.</p>
+            <p>Double-tap Option to keep recording without holding the key. Click ✓ to paste or ✕ to cancel when you're done.</p>
             <div class="mini-keys" aria-label="Double-tap Option"><span class="key sm" aria-hidden="true">⌥</span><span class="key sm" aria-hidden="true">⌥</span><span class="mini-note">double-tap</span></div>
           </article>
 
@@ -331,7 +359,7 @@
               </span>
               <h3>AI polish, on your Mac</h3>
             </div>
-            <p>Turn it on and a small AI model tidies each dictation before it pastes: filler words and false starts go, your corrections stick, punctuation is fixed. Bangla stays Bangla. It runs on your Mac, and History keeps what you said.</p>
+            <p>Turn it on and a small AI model tidies each dictation before it pastes: filler words and false starts go, your corrections stick, punctuation is fixed. Bangla stays Bangla. Pick a different style for chat, email and everything else. It runs on your Mac, and History keeps what you said.</p>
           </article>
 
           <!-- AI apps -->
@@ -343,6 +371,34 @@
               <h3>Share with AI apps</h3>
             </div>
             <p>AI apps that support MCP can search your dictations and read your meeting notes, straight from your Mac. Read-only: Hello opens no network connection for it, and you choose which apps get access.</p>
+          </article>
+
+          <!-- Transforms -->
+          <article class="card card-wide reveal">
+            <div class="card-head">
+              <span class="icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24"><path d="M4 20l9-9"/><path d="M15 4l1 2.5L18.5 7.5 16 8.5 15 11l-1-2.5L11.5 7.5 14 6.5z"/><path d="M19 13l.6 1.4 1.4.6-1.4.6L19 17l-.6-1.4-1.4-.6 1.4-.6z"/></svg>
+              </span>
+              <h3>Transforms: rewrite any text</h3>
+            </div>
+            <p>Select text in any app and press <kbd>⌥ Option</kbd> + a number. Hello polishes it, shortens it or changes its tone, on your Mac, and pastes the result over it. Press <kbd>⌘</kbd> <kbd>Z</kbd> to get the original back. Or select text and just say what to do, like “make this more formal”.</p>
+            <div class="before-after">
+              <div class="ba ba-before">
+                <span class="ba-label">You select, press ⌥ 4</span>
+                <p>Kindly be informed that the meeting has been moved to Thursday.</p>
+              </div>
+              <div class="ba-arrow" aria-hidden="true">→</div>
+              <div class="ba ba-after">
+                <span class="ba-label">Hello writes</span>
+                <p>Heads up, the meeting's moved to Thursday.</p>
+              </div>
+            </div>
+            <ul class="chips">
+              <li>Nine slots you can edit</li>
+              <li>Polish, shorter, more formal, more casual and more</li>
+              <li>Rewrite by voice</li>
+              <li>Uses the AI polish model</li>
+            </ul>
           </article>
 
           <!-- Indicator styles -->
@@ -446,15 +502,15 @@
             <p>Word replacements that apply only in the apps and websites you choose. One spelling in your work chat, another in your code editor.</p>
           </article>
 
-          <!-- Profile -->
+          <!-- Home and Insights -->
           <article class="card reveal">
             <div class="card-head">
               <span class="icon" aria-hidden="true">
                 <svg viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>
               </span>
-              <h3>Your profile</h3>
+              <h3>Home and Insights</h3>
             </div>
-            <p>Words dictated, speaking speed, time saved compared with typing, streaks, and the apps you dictate in most.</p>
+            <p>Home shows today's dictations and your streak. Insights adds speaking speed, time saved, a streak calendar, the kinds of apps you use and your Bangla and English share.</p>
             <div class="bars14" aria-hidden="true">
               <i style="--h:30%"></i><i style="--h:55%"></i><i style="--h:40%"></i><i style="--h:70%"></i><i style="--h:35%"></i><i style="--h:20%"></i><i style="--h:60%"></i>
               <i style="--h:80%"></i><i style="--h:45%"></i><i style="--h:65%"></i><i style="--h:90%"></i><i style="--h:50%"></i><i style="--h:75%"></i><i style="--h:100%"></i>
@@ -564,14 +620,15 @@
           <p class="eyebrow reveal">Notetaker</p>
           <h2 class="reveal" id="notetaker-title">Meeting notes that know <span class="grad">who said what.</span></h2>
           <p class="sub reveal">
-            When a call starts, Hello offers to take notes. If you say yes, it transcribes the meeting live on your Mac.
-            No bot joins the call.
+            When a call starts, Hello offers to take notes, or press <kbd>⌥ Option</kbd> <kbd>M</kbd>. It transcribes the meeting live on your Mac,
+            then writes a summary and the to-dos. No bot joins the call.
           </p>
           <ul class="ticks reveal">
             <li><strong>Works with your calls.</strong> Common meeting apps, calls in browser tabs, and chat-app calls and huddles.</li>
             <li><strong>Who spoke.</strong> An on-device voice model tells speakers apart. Name someone once and Hello recognizes their voice in later meetings. You can turn this off.</li>
             <li><strong>Where and when.</strong> Platform, app, browser profile and meeting link. With calendar access (off by default), the matching event's title and attendees too.</li>
-            <li><strong>Everything in one place.</strong> Transcript, Overview, Notes and Summary tabs. Copy as Markdown, or move a meeting to the Trash.</li>
+            <li><strong>Summary and to-dos.</strong> With AI polish on, each meeting gets a summary, a to-do list and a real title, all written on your Mac. Ask a question about the meeting and get an answer.</li>
+            <li><strong>Everything in one place.</strong> Search every meeting, see today's events, export a meeting as Markdown, or move it to the Trash.</li>
           </ul>
           <div class="platforms reveal" aria-label="What Notetaker recognizes">
             <span>Meeting apps</span><span>Browser calls</span><span>Chat-app calls</span><span>Calendar (optional)</span>
@@ -593,7 +650,7 @@
                 <span class="live"><span aria-hidden="true"></span>Live</span>
               </div>
               <div class="meet-tabs" aria-hidden="true">
-                <span class="on">Transcript</span><span>Overview</span><span>Notes</span><span>Summary</span>
+                <span>Summary</span><span class="on">Transcript</span><span>My notes</span><span>Overview</span>
               </div>
               <div class="transcript">
                 <div class="line" style="--c:#ff8e3c"><span class="who">Rafi</span><span class="t">00:42</span><p>Let's start with the launch checklist. Is the website ready?</p></div>
@@ -623,7 +680,7 @@
           <h2 id="privacy-title">Your voice never leaves your Mac.</h2>
           <p class="sub">Audio is turned into text on your Mac, and nothing is uploaded. There are no accounts, no tracking and no cloud AI. Hello goes online only to download the speech models you choose and to check for updates.</p>
           <div class="privacy-grid">
-            <div><strong>On your Mac</strong><span>Speech, language detection and speaker recognition all run locally.</span></div>
+            <div><strong>On your Mac</strong><span>Speech, language detection, speaker recognition, AI polish and meeting summaries all run locally.</span></div>
             <div><strong>No accounts</strong><span>No sign-up, no email, no API keys. Open it and talk.</span></div>
             <div><strong>No analytics</strong><span>The app has no analytics or telemetry.</span></div>
             <div><strong>Off until you turn it on</strong><span>Calendar access and Help tune Bangla are off by default. Meeting voice recognition can be turned off.</span></div>
@@ -650,7 +707,7 @@
             </li>
             <li>
               <span class="req-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></svg></span>
-              <div><strong>Disk space</strong><span>About 0.7 GB for English. About 1.7 GB with the Bangla model and the language detector.</span></div>
+              <div><strong>Disk space</strong><span>About 0.7 GB for English. About 1.7 GB with the Bangla model and the language detector. AI polish adds 2.5 GB.</span></div>
             </li>
             <li>
               <span class="req-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 12a7 7 0 0 1 14 0M9 12a3 3 0 0 1 6 0M12 15v4"/></svg></span>
@@ -672,6 +729,7 @@
                 <tr><td>Other languages (100)</td><td>Dictation in about 100 languages</td><td>886 MB</td></tr>
                 <tr><td>Language detector</td><td>Finds the language of each piece in Auto-detect</td><td>85 MB</td></tr>
                 <tr><td>Meeting speakers</td><td>Tells meeting speakers apart</td><td>28 MB</td></tr>
+                <tr><td>AI polish (optional)</td><td>Polish, Transforms and meeting summaries. Best with 16 GB of memory.</td><td>2.5 GB</td></tr>
               </tbody>
             </table>
           </div>
@@ -714,7 +772,7 @@
           </details>
           <details class="reveal">
             <summary>How do updates work?</summary>
-            <p>Hello checks for a new version once a day. When one is ready, Hello shows what's new. Confirm, and it downloads, installs and reopens itself. You can also check at any time from the menu bar icon → Check for Updates, or in Settings → General → About.</p>
+            <p>Hello checks for a new version once a day. When one is ready, Hello shows what's new. Confirm, and it downloads, installs and reopens itself. You can also check at any time from the menu bar icon → Check for Updates, or in Settings → Account.</p>
           </details>
           <details class="reveal">
             <summary>Does it work without internet?</summary>
@@ -758,7 +816,7 @@
               <svg class="apple" viewBox="0 0 17 20" aria-hidden="true"><path d="M14.1 10.6c0-2.6 2.1-3.8 2.2-3.9-1.2-1.8-3.1-2-3.7-2-1.6-.2-3.1.9-3.9.9-.8 0-2-.9-3.4-.9C3.6 4.7 2 5.8 1.1 7.3c-1.8 3.2-.5 7.9 1.3 10.5.9 1.3 1.9 2.7 3.2 2.6 1.3-.1 1.8-.8 3.4-.8 1.6 0 2 .8 3.4.8 1.4 0 2.3-1.3 3.2-2.6 1-1.5 1.4-2.9 1.4-3-.1 0-2.8-1.1-2.9-4.2zM11.6 3c.7-.9 1.2-2 1-3.2-1 0-2.3.7-3 1.6-.7.8-1.2 2-1.1 3.1 1.2.1 2.3-.6 3.1-1.5z"/></svg>
               Download for Mac
             </a>
-            <span class="soon-note">Version 1.0.10 · Hello.dmg · Updates itself</span>
+            <span class="soon-note">Version 1.1.0 · Hello.dmg · Updates itself</span>
           </div>
           <div class="first-launch" id="first-launch">
             <h3>Opening Hello the first time</h3>

@@ -209,7 +209,15 @@ impl Paster {
         mode: PasteMode,
         commit: impl FnOnce() -> bool,
     ) -> Result<()> {
-        if matches!(mode, PasteMode::Send) {
+        if matches!(mode, PasteMode::Send) && text.is_empty() {
+            // "press enter" on its own: nothing to paste, only Return.
+            if !commit() {
+                return Err(eyre!("paste was cancelled"));
+            }
+            keyboard::post_enter()?;
+            self.continuation = None;
+            Ok(())
+        } else if matches!(mode, PasteMode::Send) {
             send_after_paste(|| self.paste_text(text, mode, commit), keyboard::post_enter)?;
             self.continuation = None;
             Ok(())
@@ -345,6 +353,9 @@ impl Paster {
             },
             thread::sleep,
         )?;
+        if !matches!(mode, PasteMode::Send) {
+            crate::corrections::watch(&text);
+        }
         self.continuation = (!matches!(mode, PasteMode::Standalone)).then_some(Continuation {
             revision,
             inserted: text,
@@ -354,6 +365,47 @@ impl Paster {
 }
 
 /// The letters and digits at the end of the pasted text, used to check that it landed.
+/// The text selected in the front app: read through Accessibility when the app shares it,
+/// else copied with ⌘C. The clipboard is put back afterwards.
+pub fn selected_text() -> Result<Option<String>> {
+    if let Some(text) = crate::accessibility::selected_text().filter(|text| !text.trim().is_empty())
+    {
+        return Ok(Some(text));
+    }
+    let clipboard = NSPasteboard::generalPasteboard();
+    let snapshot = capture_clipboard(&clipboard)?;
+    let before = clipboard.changeCount();
+    keyboard::post_command('c')?;
+    let started = Instant::now();
+    while clipboard.changeCount() == before && started.elapsed() < Duration::from_millis(600) {
+        thread::sleep(Duration::from_millis(20));
+    }
+    let copied = (clipboard.changeCount() != before)
+        .then(|| clipboard.stringForType(unsafe { NSPasteboardTypeString }))
+        .flatten()
+        .map(|text| text.to_string());
+    if let Err(error) = restore_clipboard(&clipboard, &snapshot) {
+        tracing::warn!(%error, "could not restore the clipboard after copying the selection");
+    }
+    Ok(copied.filter(|text| !text.trim().is_empty()))
+}
+
+/// Pastes `text` over the selection in the front app, then puts the clipboard back.
+pub fn paste_over_selection(text: &str) -> Result<()> {
+    let clipboard = NSPasteboard::generalPasteboard();
+    let snapshot = capture_clipboard(&clipboard)?;
+    write_clipboard_text(&clipboard, text)?;
+    let written = clipboard.changeCount();
+    keyboard::post_command('v')?;
+    thread::sleep(Duration::from_millis(400));
+    if clipboard.changeCount() == written
+        && let Err(error) = restore_clipboard(&clipboard, &snapshot)
+    {
+        tracing::warn!(%error, "could not restore the clipboard after a transform");
+    }
+    Ok(())
+}
+
 fn paste_tail(text: &str) -> String {
     let tail: String = letters(text).chars().rev().take(24).collect();
     if tail.chars().count() < 3 {

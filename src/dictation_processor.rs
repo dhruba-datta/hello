@@ -142,7 +142,7 @@ mod tests {
             ["slack"]
         );
         assert_eq!(
-            profiles.select(&context("Zed", None)).transformations,
+            profiles.select(&context("Xcode", None)).transformations,
             ["default"]
         );
     }
@@ -159,7 +159,7 @@ mod tests {
             .transformations(vec!["lowercase".into()]);
         let profiles = Profiles::new(profile);
 
-        let processed = profiles.process("Use git hub.", &context("Zed", None));
+        let processed = profiles.process("Use git hub.", &context("Xcode", None));
 
         assert_eq!(processed.text, "Use GitHub.");
         assert_eq!(processed.transformations, ["lowercase"]);
@@ -173,7 +173,7 @@ mod tests {
             Profile::default().transformations(vec!["lowercase".into()]),
         );
 
-        assert!(!profiles.processes(&context("Zed", None)));
+        assert!(!profiles.processes(&context("Xcode", None)));
         assert!(profiles.processes(&context("Slack", None)));
     }
 }

@@ -113,6 +113,44 @@ pub fn current_event(now_ms: u64, hints: &[String]) -> Option<CalendarEvent> {
     choose_event(events, now_ms, hints)
 }
 
+/// Today's timed events that have not ended yet, soonest first.
+pub fn rest_of_today(now_ms: u64) -> Vec<CalendarEvent> {
+    if access() != CalendarAccess::Granted {
+        return Vec::new();
+    }
+    let end_of_day = end_of_local_day(now_ms);
+    let mut events: Vec<CalendarEvent> =
+        autoreleasepool(|_| events_between(now_ms.saturating_sub(4 * 60 * 60 * 1_000), end_of_day))
+            .into_iter()
+            .filter(|event| event.ends_at_ms > now_ms && event.starts_at_ms < end_of_day)
+            .collect();
+    events.sort_by_key(|event| event.starts_at_ms);
+    events.dedup_by(|a, b| a.title == b.title && a.starts_at_ms == b.starts_at_ms);
+    events
+}
+
+/// Milliseconds at the next local midnight after `now_ms`.
+fn end_of_local_day(now_ms: u64) -> u64 {
+    let seconds = (now_ms / 1_000) as libc::time_t;
+    // SAFETY: localtime_r and mktime only touch the struct we own.
+    unsafe {
+        let mut fields: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&seconds, &mut fields).is_null() {
+            return now_ms + 24 * 60 * 60 * 1_000;
+        }
+        fields.tm_hour = 24;
+        fields.tm_min = 0;
+        fields.tm_sec = 0;
+        fields.tm_isdst = -1;
+        let midnight = libc::mktime(&mut fields);
+        if midnight <= 0 {
+            now_ms + 24 * 60 * 60 * 1_000
+        } else {
+            midnight as u64 * 1_000
+        }
+    }
+}
+
 fn choose_event(
     events: Vec<CalendarEvent>,
     now_ms: u64,

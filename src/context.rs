@@ -284,11 +284,11 @@ mod tests {
     #[test]
     fn application_matching_ignores_process_name_capitalization() {
         let context = ContextSnapshot {
-            application: Some("zed".into()),
+            application: Some("xcode".into()),
             ..ContextSnapshot::default()
         };
 
-        assert!(ContextSelector::application("Zed").matches(&context));
+        assert!(ContextSelector::application("Xcode").matches(&context));
     }
 
     #[test]

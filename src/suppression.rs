@@ -512,6 +512,18 @@ unsafe extern "C" fn event_callback(
     // Physical HID events used raw Mach ticks on the tested Apple Silicon system.
     // SAFETY: CoreGraphics supplied a valid event to this callback.
     let capture_at = CaptureInstant::from_nanos(unsafe { CGEventGetTimestamp(event) });
+    // A shortcut test only reports that the keys arrived; it swallows a matching key so
+    // it doesn't type into Hello's window.
+    if let Some(binding) = crate::app_settings::shortcut_test()
+        && shortcut_test_matches(binding, input)
+    {
+        crate::app_settings::note_shortcut_test_heard();
+        context.activity.observe(input, false);
+        if matches!(input, InputEvent::Key { .. }) {
+            return ptr::null_mut();
+        }
+        return event;
+    }
     if crate::app_settings::hotkey_capture_active() {
         context.activity.observe(input, false);
         context
@@ -585,6 +597,7 @@ impl ShortcutSuppression {
             Some(hotkeys.dictation),
             hotkeys.paste_last,
             hotkeys.paste_meeting,
+            hotkeys.meeting_notes,
         ];
         match input {
             InputEvent::Key {
@@ -597,7 +610,8 @@ impl ShortcutSuppression {
                         || bindings
                             .iter()
                             .flatten()
-                            .any(|hotkey| hotkey.matches_key_press(code, flags)))
+                            .any(|hotkey| hotkey.matches_key_press(code, flags))
+                        || transform_slot(hotkeys, code, flags).is_some())
             }),
             InputEvent::Key {
                 code, down: false, ..
@@ -624,10 +638,33 @@ impl ShortcutSuppression {
                 dictation: hotkey,
                 paste_last: Some(paste_last),
                 paste_meeting: Some(paste_meeting),
+                meeting_notes: None,
+                transforms: false,
             },
             delivered,
             false,
         )
+    }
+}
+
+/// Whether `input` is the shortcut under test: its key with exactly its modifiers, or
+/// for a shortcut without a key, exactly its modifiers held.
+fn shortcut_test_matches(binding: RuntimeHotkey, input: InputEvent) -> bool {
+    match (binding.key_code, input) {
+        (
+            Some(_),
+            InputEvent::Key {
+                code,
+                down: true,
+                flags,
+            },
+        ) => binding.matches_key_press(code, flags),
+        (None, InputEvent::Flags(flags)) => {
+            binding.required_modifiers_down(flags)
+                && crate::app_settings::modifiers_from_flags(flags)
+                    .matches_exactly(binding.modifiers)
+        }
+        _ => false,
     }
 }
 
@@ -650,6 +687,31 @@ fn paste_action(input: InputEvent, hotkeys: RuntimeHotkeys) -> Option<HotkeyActi
                 .filter(|binding| binding.matches_key_press(code, flags))
                 .map(|_| HotkeyAction::PasteMeeting)
         })
+        .or_else(|| {
+            hotkeys
+                .meeting_notes
+                .filter(|binding| binding.matches_key_press(code, flags))
+                .map(|_| HotkeyAction::ToggleMeeting)
+        })
+        .or_else(|| {
+            transform_slot(hotkeys, code, flags).map(|slot| HotkeyAction::Transform(slot as u8))
+        })
+}
+
+/// The transform slot for ⌥ plus a number key, when transforms are on.
+fn transform_slot(hotkeys: RuntimeHotkeys, code: u16, flags: u64) -> Option<usize> {
+    if !hotkeys.transforms {
+        return None;
+    }
+    let slot = crate::transforms::slot_for_key(code)?;
+    let binding = RuntimeHotkey {
+        modifiers: crate::app_settings::HotkeyModifiers {
+            option: Some(crate::app_settings::ModifierSide::Either),
+            ..Default::default()
+        },
+        key_code: Some(code),
+    };
+    binding.matches_key_press(code, flags).then_some(slot)
 }
 
 #[cfg(test)]
@@ -678,6 +740,22 @@ pub enum HotkeyAction {
     Cancel,
     PasteLast,
     PasteMeeting,
+    /// Start meeting notes, or stop and save them.
+    ToggleMeeting,
+    /// Rewrite the selected text with transform slot N (0 for ⌥1).
+    Transform(u8),
+}
+
+impl HotkeyAction {
+    /// A shortcut of its own (paste, meeting notes, a transform), not part of dictating.
+    /// When one fires while its keys started a recording, the caller throws that recording
+    /// away. Every action is listed on purpose: a new shortcut must choose a side here.
+    pub fn is_other_shortcut(self) -> bool {
+        match self {
+            Self::PasteLast | Self::PasteMeeting | Self::ToggleMeeting | Self::Transform(_) => true,
+            Self::Start | Self::Finish | Self::Discard | Self::Cancel => false,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -772,6 +850,26 @@ impl DictationHotkey {
 
     pub fn is_recording(&self) -> bool {
         matches!(self.state, State::Recording { .. } | State::Locked)
+    }
+
+    /// Recording hands-free after a double tap, until the next press, Escape or a button
+    /// beside the indicator.
+    pub fn is_locked(&self) -> bool {
+        matches!(self.state, State::Locked)
+    }
+
+    /// The indicator's Finish or Cancel button ends a hands-free dictation. No key is
+    /// involved, so the next press starts a fresh gesture.
+    pub fn end_lock(&mut self, finish: bool) -> Option<HotkeyAction> {
+        if !self.is_locked() {
+            return None;
+        }
+        self.state = State::IDLE;
+        Some(if finish {
+            HotkeyAction::Finish
+        } else {
+            HotkeyAction::Cancel
+        })
     }
 
     pub fn suppresses_recognition(&self) -> bool {
@@ -949,7 +1047,42 @@ impl DictationHotkey {
         })
     }
 
+    /// Tests only: the app goes through `process_shortcut`, so no shortcut can skip ending
+    /// a recording its keys started.
+    #[cfg(test)]
     pub fn process(&mut self, event: InputEvent, now: CaptureInstant) -> Option<HotkeyAction> {
+        self.process_with(event, now, crate::app_settings::runtime_hotkeys())
+    }
+
+    /// `process`, and whether the action ended a recording its own keys started: another
+    /// shortcut (paste, meeting notes, a transform) that shares the dictation key fired
+    /// while that key was recording. The caller then throws the recording away.
+    pub fn process_shortcut(
+        &mut self,
+        event: InputEvent,
+        now: CaptureInstant,
+    ) -> Option<(HotkeyAction, bool)> {
+        self.process_shortcut_with(event, now, crate::app_settings::runtime_hotkeys())
+    }
+
+    fn process_shortcut_with(
+        &mut self,
+        event: InputEvent,
+        now: CaptureInstant,
+        shortcuts: RuntimeHotkeys,
+    ) -> Option<(HotkeyAction, bool)> {
+        let was_recording = self.is_recording();
+        let action = self.process_with(event, now, shortcuts)?;
+        Some((action, was_recording && action.is_other_shortcut()))
+    }
+
+    /// `process` with the shortcuts given instead of read from the settings.
+    fn process_with(
+        &mut self,
+        event: InputEvent,
+        now: CaptureInstant,
+        shortcuts: RuntimeHotkeys,
+    ) -> Option<HotkeyAction> {
         self.stale_keys_neutral_since = None;
         if matches!(event, InputEvent::TapDisabled) {
             let was_recording = self.is_recording();
@@ -986,7 +1119,7 @@ impl DictationHotkey {
 
         if self.paste_actions_enabled
             && fresh_key_down
-            && let Some(action) = paste_action(event, crate::app_settings::runtime_hotkeys())
+            && let Some(action) = paste_action(event, shortcuts)
         {
             self.state = State::Dirty;
             return Some(action);
@@ -2692,6 +2825,272 @@ mod tests {
     }
 
     #[test]
+    fn a_paste_shortcut_sharing_the_dictation_modifier_is_reported_as_another_shortcut() {
+        // Dictation on ⌥ starts recording as soon as ⌥ goes down. The paste shortcut
+        // (⌥⇧V) must come back as its own action so the caller ends that recording.
+        let now = capture_time();
+        let mut hotkey = test_hotkey(false, now);
+        assert_eq!(
+            hotkey.process(InputEvent::Flags(OPTION_KEY_MASK), now),
+            Some(HotkeyAction::Start)
+        );
+        assert!(hotkey.is_recording());
+        let _ = hotkey.process(
+            InputEvent::Flags(OPTION_KEY_MASK | SHIFT_KEY_MASK),
+            now + Duration::from_millis(40),
+        );
+        let binding = HotkeyBinding::paste_last_default();
+        let action = hotkey.process(
+            InputEvent::Key {
+                code: binding.key.unwrap().code,
+                down: true,
+                flags: OPTION_KEY_MASK | SHIFT_KEY_MASK,
+            },
+            now + Duration::from_millis(80),
+        );
+        assert_eq!(action, Some(HotkeyAction::PasteLast));
+        assert!(action.unwrap().is_other_shortcut());
+        assert!(!hotkey.is_recording());
+    }
+
+    /// What the main loop does with the actions: is a recording (and its indicator) live?
+    /// A shortcut of its own that fires while its keys started a recording ends it.
+    fn recording_live_after(
+        hotkey: &mut DictationHotkey,
+        live: &mut bool,
+        event: InputEvent,
+        at: CaptureInstant,
+        shortcuts: RuntimeHotkeys,
+    ) -> Option<HotkeyAction> {
+        let (action, ends_recording) = hotkey.process_shortcut_with(event, at, shortcuts)?;
+        match action {
+            HotkeyAction::Start => *live = true,
+            HotkeyAction::Finish | HotkeyAction::Discard | HotkeyAction::Cancel => *live = false,
+            _ if ends_recording => *live = false,
+            _ => {}
+        }
+        Some(action)
+    }
+
+    #[test]
+    fn no_custom_shortcut_sharing_the_dictation_keys_leaves_a_recording_on() {
+        const V: u16 = 9;
+        const M: u16 = 46;
+        let digit_one = crate::transforms::DIGIT_KEY_CODES[0];
+        let dictation_keys = [
+            ("⌥", OPTION_KEY_MASK),
+            (
+                "right ⌥",
+                OPTION_KEY_MASK | crate::app_settings::RIGHT_OPTION_MASK,
+            ),
+            ("⌃", CONTROL_KEY_MASK),
+            ("⌘", COMMAND_KEY_MASK),
+            ("⇧", SHIFT_KEY_MASK),
+            ("⌃⌥", CONTROL_KEY_MASK | OPTION_KEY_MASK),
+            ("⌘⇧", COMMAND_KEY_MASK | SHIFT_KEY_MASK),
+        ];
+        for (name, dictation_flags) in dictation_keys {
+            let modifiers = crate::app_settings::modifiers_from_flags(dictation_flags);
+            let dictation = RuntimeHotkey {
+                modifiers,
+                key_code: None,
+            };
+            let uses_option_alone = modifiers.option.is_some()
+                && modifiers.control.is_none()
+                && modifiers.command.is_none()
+                && modifiers.shift.is_none();
+            // Each other shortcut: the dictation keys plus a letter, a letter with one
+            // more modifier, or ⌥ plus a number for a transform.
+            let mut others: Vec<(&str, u64, u16, RuntimeHotkeys)> = Vec::new();
+            for (label, extra, code) in [("+V", 0, V), ("+M", 0, M), ("+⇧V", SHIFT_KEY_MASK, V)] {
+                if extra & dictation_flags != 0 {
+                    continue;
+                }
+                let binding = RuntimeHotkey {
+                    modifiers: crate::app_settings::modifiers_from_flags(dictation_flags | extra),
+                    key_code: Some(code),
+                };
+                let shortcuts = RuntimeHotkeys {
+                    dictation,
+                    paste_last: (code == V).then_some(binding),
+                    paste_meeting: None,
+                    meeting_notes: (code == M).then_some(binding),
+                    transforms: false,
+                };
+                others.push((label, extra, code, shortcuts));
+            }
+            if uses_option_alone {
+                let shortcuts = RuntimeHotkeys {
+                    dictation,
+                    paste_last: None,
+                    paste_meeting: None,
+                    meeting_notes: None,
+                    transforms: true,
+                };
+                others.push(("+1", 0, digit_one, shortcuts));
+            }
+
+            for (label, extra, code, shortcuts) in others {
+                for hands_free in [false, true] {
+                    let case = format!(
+                        "dictation {name}, shortcut {name}{label}, hands-free {hands_free}"
+                    );
+                    let now = capture_time();
+                    let mut at = now;
+                    let mut step = |millis: u64| {
+                        at = at + Duration::from_millis(millis);
+                        at
+                    };
+                    let mut hotkey = DictationHotkey::with_binding(false, now, true, dictation);
+                    let mut live = false;
+                    let send = |hotkey: &mut DictationHotkey, live: &mut bool, event, at| {
+                        recording_live_after(hotkey, live, event, at, shortcuts)
+                    };
+
+                    if hands_free {
+                        send(
+                            &mut hotkey,
+                            &mut live,
+                            InputEvent::Flags(dictation_flags),
+                            step(0),
+                        );
+                        send(
+                            &mut hotkey,
+                            &mut live,
+                            InputEvent::Flags(NO_FLAGS),
+                            step(80),
+                        );
+                        send(
+                            &mut hotkey,
+                            &mut live,
+                            InputEvent::Flags(dictation_flags),
+                            step(100),
+                        );
+                        send(
+                            &mut hotkey,
+                            &mut live,
+                            InputEvent::Flags(NO_FLAGS),
+                            step(80),
+                        );
+                        assert!(hotkey.is_locked(), "{case}: not locked");
+                        assert!(live, "{case}: lock did not record");
+                    }
+                    send(
+                        &mut hotkey,
+                        &mut live,
+                        InputEvent::Flags(dictation_flags),
+                        step(400),
+                    );
+                    if !hands_free {
+                        assert!(live && hotkey.is_recording(), "{case}: hold did not record");
+                    }
+                    let held = dictation_flags | extra;
+                    if extra != 0 {
+                        send(&mut hotkey, &mut live, InputEvent::Flags(held), step(40));
+                    }
+                    let action = send(
+                        &mut hotkey,
+                        &mut live,
+                        InputEvent::Key {
+                            code,
+                            down: true,
+                            flags: held,
+                        },
+                        step(40),
+                    );
+                    assert!(
+                        action.is_some_and(HotkeyAction::is_other_shortcut),
+                        "{case}: shortcut gave {action:?}"
+                    );
+                    assert!(!live, "{case}: recording still on after the shortcut");
+                    assert!(!hotkey.is_recording(), "{case}: still recording");
+
+                    // Letting go of everything must not start or finish anything.
+                    for event in [
+                        InputEvent::Key {
+                            code,
+                            down: false,
+                            flags: held,
+                        },
+                        InputEvent::Flags(dictation_flags),
+                        InputEvent::Flags(NO_FLAGS),
+                    ] {
+                        let action = send(&mut hotkey, &mut live, event, step(40));
+                        assert_eq!(action, None, "{case}: release gave {action:?}");
+                    }
+                    assert!(!live, "{case}: recording came back on release");
+
+                    // The dictation key still works afterwards.
+                    assert_eq!(
+                        send(
+                            &mut hotkey,
+                            &mut live,
+                            InputEvent::Flags(dictation_flags),
+                            step(600)
+                        ),
+                        Some(HotkeyAction::Start),
+                        "{case}: dictation stopped working"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_shortcut_test_hears_only_the_exact_keys() {
+        let paste = RuntimeHotkey {
+            modifiers: crate::app_settings::modifiers_from_flags(OPTION_KEY_MASK),
+            key_code: Some(9),
+        };
+        let key = |flags| InputEvent::Key {
+            code: 9,
+            down: true,
+            flags,
+        };
+        assert!(shortcut_test_matches(paste, key(OPTION_KEY_MASK)));
+        assert!(!shortcut_test_matches(
+            paste,
+            key(OPTION_KEY_MASK | SHIFT_KEY_MASK)
+        ));
+        assert!(!shortcut_test_matches(paste, key(NO_FLAGS)));
+        assert!(!shortcut_test_matches(
+            paste,
+            InputEvent::Flags(OPTION_KEY_MASK)
+        ));
+
+        let hold_option = option_binding();
+        assert!(shortcut_test_matches(
+            hold_option,
+            InputEvent::Flags(OPTION_KEY_MASK)
+        ));
+        assert!(!shortcut_test_matches(
+            hold_option,
+            InputEvent::Flags(OPTION_KEY_MASK | COMMAND_KEY_MASK)
+        ));
+        assert!(!shortcut_test_matches(hold_option, key(OPTION_KEY_MASK)));
+    }
+
+    #[test]
+    fn only_shortcuts_of_their_own_end_a_recording_early() {
+        for action in [
+            HotkeyAction::PasteLast,
+            HotkeyAction::PasteMeeting,
+            HotkeyAction::ToggleMeeting,
+            HotkeyAction::Transform(0),
+        ] {
+            assert!(action.is_other_shortcut(), "{action:?}");
+        }
+        for action in [
+            HotkeyAction::Start,
+            HotkeyAction::Finish,
+            HotkeyAction::Discard,
+            HotkeyAction::Cancel,
+        ] {
+            assert!(!action.is_other_shortcut(), "{action:?}");
+        }
+    }
+
+    #[test]
     fn rebinding_with_no_keys_held_accepts_the_next_gesture() {
         let now = capture_time();
         let mut hotkey = test_hotkey(false, now);
@@ -2762,6 +3161,42 @@ mod tests {
             Some(HotkeyAction::Finish)
         );
         assert!(!hotkey.is_recording());
+    }
+
+    #[test]
+    fn indicator_buttons_end_only_a_locked_dictation() {
+        let now = capture_time();
+        let lock = |hotkey: &mut DictationHotkey| {
+            hotkey.process(InputEvent::Flags(OPTION_KEY_MASK), now);
+            hotkey.process(InputEvent::Flags(NO_FLAGS), now + Duration::from_millis(80));
+            hotkey.process(
+                InputEvent::Flags(OPTION_KEY_MASK),
+                now + Duration::from_millis(180),
+            );
+            hotkey.process(
+                InputEvent::Flags(NO_FLAGS),
+                now + Duration::from_millis(260),
+            );
+        };
+        let mut hotkey = test_hotkey(false, now);
+        assert_eq!(hotkey.end_lock(true), None, "nothing to end while idle");
+        lock(&mut hotkey);
+        assert!(hotkey.is_locked());
+        assert_eq!(hotkey.end_lock(true), Some(HotkeyAction::Finish));
+        assert!(!hotkey.is_recording());
+        // The next press starts a new dictation, not a second tap.
+        assert_eq!(
+            hotkey.process(
+                InputEvent::Flags(OPTION_KEY_MASK),
+                now + Duration::from_secs(3)
+            ),
+            Some(HotkeyAction::Start)
+        );
+
+        let mut hotkey = test_hotkey(false, now);
+        lock(&mut hotkey);
+        assert_eq!(hotkey.end_lock(false), Some(HotkeyAction::Cancel));
+        assert!(!hotkey.is_locked());
     }
 
     #[test]

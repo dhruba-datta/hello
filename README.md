@@ -6,7 +6,8 @@
 
 <p align="center">
   <strong>Free, private, open-source voice dictation and meeting notes for the Mac.</strong><br />
-  Everything runs on your Mac. No accounts, no cloud, no API keys.
+  Everything runs on your Mac. No accounts, no cloud, no API keys.<br />
+  A <a href="https://minutecampus.com">Minute Campus</a> product · <a href="https://hello.minutecampus.com">hello.minutecampus.com</a>
 </p>
 
 <p align="center">
@@ -29,8 +30,25 @@ Metal, so dictation is fast and works offline.
 > [Releases](https://github.com/dhruba-datta/hello/releases)), the update feed and the
 > [website](website/). Hello is free and released under the MIT License.
 
+## Screenshots
+
+<p align="center">
+  <img src="docs/screenshots/home.png" width="49%" alt="Home: recent dictations and stats" />
+  <img src="docs/screenshots/meetings.png" width="49%" alt="Notetaker: a meeting transcript with speakers" />
+</p>
+<p align="center">
+  <img src="docs/screenshots/history.png" width="49%" alt="History: what was pasted and what was said" />
+  <img src="docs/screenshots/insights.png" width="49%" alt="Insights: speed, apps and streak" />
+</p>
+<p align="center">
+  <img src="docs/screenshots/transforms.png" width="49%" alt="Transforms: rewrite selected text with one key" />
+</p>
+
+The screenshots use sample data.
+
 ## Contents
 
+- [Screenshots](#screenshots)
 - [Features](#features)
 - [Privacy](#privacy)
 - [Requirements](#requirements)
@@ -85,6 +103,20 @@ Names and terms Hello should get right, and short phrases that paste a saved tex
 - **Snippets:** mark an entry as a snippet, say its phrase ("my sign-off"), and Hello pastes the
   saved text instead. Works for a whole dictation or one sentence of it.
 - **Star** the entries that matter most; they go first in the recognition hints.
+- **Learns from your fixes:** when you correct a name right after dictating it ("Druba" to
+  "Dhruba"), Hello adds it to the dictionary, marked ✦ under Learned. It reads only the field
+  you dictated into. Turn it off in Settings → Dictation → Learning.
+- **Names on screen (optional):** while you dictate, Hello reads the names in the front window
+  so it spells them right.
+- Snippets have their own page.
+
+### Transforms
+Select text in any app and press ⌥1 to ⌥9: the AI model on your Mac rewrites it in place
+(Polish, Shorter, More formal, More casual, Bullet points, To English, বাংলায়, Clear prompt,
+Friendly reply; each one can be edited). ⌘Z in the app brings the original back. Off until you
+turn it on, because ⌥1 to ⌥9 normally type symbols. Optional: select text, dictate an
+instruction like "make this shorter", and Hello rewrites the selection instead of typing.
+Needs AI polish.
 
 ### Smart editing
 Cleans up speech as you dictate. Each rule can be turned on or off:
@@ -102,7 +134,8 @@ Cleans up speech as you dictate. Each rule can be turned on or off:
 A small AI model (Qwen3 4B, a 2.5 GB download) tidies each dictation before it pastes: it removes
 filler words and false starts, keeps only your correction when you change your mind, and fixes
 punctuation. It runs on your Mac. Choose a style (Automatic follows the app, or Natural, Casual,
-Formal, AI prompt) and how long a dictation may be. If the model is slow or gets it wrong, Hello
+Formal, AI prompt) and how long a dictation may be. With Automatic you can pick the style for
+chat apps, email and everything else; AI assistants and code editors always get the direct one. If the model is slow or gets it wrong, Hello
 pastes what you said. History shows both versions and can copy what you said.
 
 ### Share with AI apps
@@ -129,8 +162,13 @@ runs `Hello mcp` on your Mac; Hello opens no network connection for it.
   organizer and attendees.
 - **Who spoke:** separates speakers with an on-device voice model (28 MB). Name a speaker
   once and Hello recognizes that voice in later meetings.
-- Transcript, Overview, Notes and Summary tabs. Copy as Markdown, or move a meeting to the
-  Trash.
+- **Summary:** with AI polish on, Hello writes a summary, the decisions and the to-dos when a
+  meeting ends, on your Mac, and names an untitled meeting. **Ask** a question about a
+  meeting in the box under it.
+- Search all notes, see today's calendar events with a Take notes button, and press **⌥M** to
+  start or stop notes (change it in Settings → Dictation → Shortcuts).
+- Summary, Transcript, My notes and Overview tabs. Copy, **Export** as Markdown to Downloads,
+  or move a meeting to the Trash.
 
 ### Modes
 Per-app and per-website behaviour: word replacements and text transformations that apply only
@@ -142,8 +180,10 @@ Say commands such as "open Safari". Uses a small local model. You can write your
 in TypeScript; they run with [Bun](https://bun.sh).
 
 ### Personal touches
-- **Profile:** words dictated, speaking speed, time saved compared with typing, streaks, a
-  14-day chart, and the apps you dictate in most.
+- **Home:** a greeting, today's words, speaking speed, time saved and your newest dictations.
+- **Insights:** words dictated, speaking speed, time saved compared with typing, a streak
+  calendar, a 14-day chart, the apps and kinds of apps you dictate in, and how much you say in
+  Bangla and English.
 - **Appearance:** Light, Dark or Auto (follows macOS). The recording indicator comes in 17
   styles (Wave, Orb, Line, Dots, Pulse, Equalizer, Spectrum, Twin, Meter, Pixels, Ripple, Halo,
   Blob, Comet, Dot, Aurora and Classic), each with a live preview. Place it at the top or bottom
@@ -186,25 +226,33 @@ and drag Hello into Applications (or build it from source, below). Then:
 ### Updates
 Hello checks for updates once a day. When one is ready it shows what's new; confirm, and it
 downloads, installs and reopens. Check by hand from the menu bar icon → **Check for Updates…**,
-or General → About. Updates are signed (Ed25519) and verified before they install.
+or Settings → Account. Updates are signed (Ed25519) and verified before they install.
 
 ## Using Hello
 
+The sidebar holds your pages. Settings (bottom of the sidebar, or ⌘,) open as a sheet over
+the page you are on.
+
 | Where | What you can do |
 |-------|-----------------|
-| **Profile** | Your dictation stats, streaks and top apps |
-| **General** | Open at login, menu bar and Dock icons, about |
-| **Dictation** | Speech model, microphone, shortcuts, recording behaviour, smart editing, languages |
-| **Typing** | Hello Type: suggestions while typing, what Hello has learned, Forget everything |
-| **Appearance** | Light / Dark / Auto, recording indicator position and style |
-| **Sounds** | Sound theme and volume |
+| **Home** | Today's numbers and your newest dictations |
+| **Notetaker** | Meeting detection, calendar, speaker recognition, and all meeting notes |
+| **Insights** | Your dictation stats, streaks, apps and languages |
+| **Dictionary** | Words Hello should know, "often heard as" corrections, learned words |
+| **Snippets** | Phrases that paste a saved text |
+| **Transforms** | ⌥1 to ⌥9 rewrites of selected text, rewrite by voice |
+| **History** | Past dictations |
 | **Modes** | Per-app replacements and transformations |
 | **Commands** | Voice Commands (optional) |
-| **Dictionary** | Words Hello should know, "often heard as" corrections, snippets |
-| **Notetaker** | Meeting detection, calendar, speaker recognition, and all meeting notes |
-| **History** | Past dictations |
+| **Typing** | Hello Type: suggestions while typing, what Hello has learned, Forget everything |
+| Settings → **General** | Open at login, menu bar and Dock icons, AI apps |
+| Settings → **Dictation** | Speech model, microphone, shortcuts, recording behaviour, smart editing, learning, AI polish and its style per kind of app, languages |
+| Settings → **Appearance** | Light / Dark / Auto, recording indicator position and style |
+| Settings → **Sounds** | Sound theme and volume |
+| Settings → **Account** | Your display name, version and updates |
 
-Keyboard: ⌘0 opens Profile, ⌘1–⌘9 open the sidebar items in order (General to Appearance), and ⌘, opens General.
+Keyboard: ⌘0 Insights, ⌘1 General, ⌘2 Dictation, ⌘3 Dictionary, ⌘4 Modes, ⌘5 Commands,
+⌘6 Typing, ⌘7 Notetaker, ⌘8 History, ⌘9 Appearance, ⌘, Settings. Esc closes the Settings sheet.
 
 ## Speech models
 
@@ -236,7 +284,7 @@ The Bangla model is hosted at
    replacements and transformations.
 5. **Paste:** `paste.rs` reads a little of the text before the cursor (Accessibility) to get
    spacing right, puts the text on the clipboard, pastes it, and restores your clipboard.
-6. **History:** the result is saved on your Mac (`history.rs`) and counted in your Profile.
+6. **History:** the result is saved on your Mac (`history.rs`) and counted in Insights.
 
 The Notetaker (`meeting*.rs`) runs the same speech pipeline on longer chunks of a call, adds
 speaker separation (`speakers.rs`) and optional calendar matching (`calendar.rs`).
@@ -335,7 +383,7 @@ src/                      Rust source (one crate, binary "voice-control")
   calendar.rs             Calendar matching
   speakers.rs             On-device speaker separation and recognition
   language_samples.rs     Optional "Help tune Bangla" recordings
-  history.rs              History and Profile statistics
+  history.rs              History, Home and Insights statistics
   commands.rs             Voice Commands
 app/                      Info.plist and entitlements
 native/                   Permission guide (Objective-C)
@@ -368,5 +416,6 @@ Bug reports, ideas and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIB
 
 ## License
 
-Hello is released under the [MIT License](LICENSE). Third-party components and their licenses
+Hello is made by [Minute Campus](https://minutecampus.com) and released under the
+[MIT License](LICENSE). Third-party components and their licenses
 are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

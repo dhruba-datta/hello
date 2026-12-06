@@ -35,7 +35,7 @@
   const navLinks = $$(".nav-links a");
   const linkFor = new Map(navLinks.map((a) => [a.getAttribute("href").slice(1), a]));
   // Sections that share a link. "download" clears the highlight.
-  const sectionLink = { how: "features", features: "features", bangla: "bangla", notetaker: "notetaker", privacy: "privacy", setup: "setup", faq: "faq", download: null };
+  const sectionLink = { how: "tour", tour: "tour", features: "features", bangla: "bangla", notetaker: "notetaker", privacy: "privacy", setup: "setup", faq: "faq", download: null };
   const setActive = (key) => {
     navLinks.forEach((a) => a.removeAttribute("aria-current"));
     const link = key ? linkFor.get(key) : null;
@@ -293,6 +293,37 @@
       mixOut.style.opacity = "1";
     }, reduceMotion ? 0 : 200);
   });
+
+  // Tour screenshots.
+  const shotImg = $("#shot-img");
+  const shotCaption = $("#shot-caption");
+  const shotPanel = $("#shot-panel");
+  const shots = {
+    home: ["Hello's Home page: today's dictations, a streak and words-per-minute card, and a Notetaker strip.", "Home: today's dictations with Copy on every row, your streak, speed and time saved."],
+    meetings: ["Hello's Notetaker page: a list of meetings and the transcript of one, with an ask box.", "Notetaker: search your meetings, read who said what, and ask about any meeting."],
+    insights: ["Hello's Insights page with stats and a streak calendar.", "Insights: words, speed, time saved, your streak and the apps you use."],
+    transforms: ["Hello's Transforms page with nine rewrite shortcuts.", "Transforms: nine shortcuts that rewrite selected text in any app."],
+    history: ["Hello's History page listing past dictations.", "History: every dictation, searchable and easy to copy."],
+  };
+  const shotTabs = $$('[role="tab"][data-shot]');
+  if (shotImg && shotTabs.length) {
+    bindTabs(shotTabs, (tab) => {
+      shotTabs.forEach((t) => {
+        const on = t === tab;
+        t.setAttribute("aria-selected", String(on));
+        t.tabIndex = on ? 0 : -1;
+      });
+      const name = tab.dataset.shot;
+      shotPanel.setAttribute("aria-labelledby", tab.id);
+      shotImg.style.opacity = "0";
+      setTimeout(() => {
+        shotImg.src = `assets/screens/${name}.jpg`;
+        shotImg.alt = shots[name][0];
+        shotCaption.textContent = shots[name][1];
+        shotImg.style.opacity = "1";
+      }, reduceMotion ? 0 : 150);
+    });
+  }
 
   $("#year").textContent = String(new Date().getFullYear());
 })();

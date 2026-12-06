@@ -110,6 +110,32 @@ impl TranscriptReader {
     }
 }
 
+/// Downloads the caption model on its own thread and waits for it, setting audio aside
+/// meanwhile. `false` when the meeting ended first: the download goes on for next time.
+fn wait_for_caption_model(receiver: &Receiver<AudioPacket>) -> Result<bool> {
+    tracing::info!("downloading the live caption model for meeting notes");
+    let download = std::thread::spawn(|| {
+        let result = crate::moonshine::install_model();
+        match &result {
+            Ok(_) => tracing::info!("live caption model ready"),
+            Err(error) => tracing::warn!(%error, "live caption model download failed"),
+        }
+        result.map(|_| ())
+    });
+    loop {
+        if download.is_finished() {
+            return download
+                .join()
+                .map_err(|_| color_eyre::eyre::eyre!("the caption model download panicked"))?
+                .map(|()| true);
+        }
+        match receiver.recv_timeout(Duration::from_millis(250)) {
+            Ok(_) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Ok(false),
+        }
+    }
+}
+
 pub(super) fn transcribe(
     project_root: &Path,
     directory: &Path,
@@ -121,6 +147,13 @@ pub(super) fn transcribe(
     set_owner_only(&path, false)?;
     super::sync_directory(directory)?;
     let mut writer = BufWriter::new(file);
+    // Live captions share the Commands model. Download it the first time it's needed
+    // instead of stopping; captions start once it is in place. Audio that arrives in the
+    // meantime is only missing from the live view: the saved transcript is made from
+    // the recording after the meeting.
+    if !crate::moonshine::model_installed() && !wait_for_caption_model(&receiver)? {
+        return Ok(());
+    }
     let mut model = Moonshine::load_with_streams(project_root, 2)?;
     let started = Instant::now();
     let mut source_origins = [None, None];

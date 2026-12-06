@@ -17,9 +17,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0.10</string>
+	<string>1.1.0</string>
 	<key>CFBundleVersion</key>
-	<string>11</string>
+	<string>12</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.productivity</string>
 	<key>LSMinimumSystemVersion</key>
@@ -32,6 +32,8 @@
 	<string>Hello reads the event behind a meeting to name your meeting notes and list who was invited. Nothing leaves this Mac.</string>
 	<key>NSCalendarsUsageDescription</key>
 	<string>Hello reads the event behind a meeting to name your meeting notes and list who was invited. Nothing leaves this Mac.</string>
+	<key>NSHumanReadableCopyright</key>
+	<string>© 2026 Minute Campus. Released under the MIT License.</string>
 	<key>NSInputMonitoringUsageDescription</key>
 	<string>Hello uses Input Monitoring to detect your dictation shortcuts in every app.</string>
 	<key>NSMicrophoneUsageDescription</key>

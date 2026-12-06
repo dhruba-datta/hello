@@ -484,11 +484,14 @@ fn run_processor_worker(
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .recv();
-        let Ok(job) = job else { break };
+        let Ok(mut job) = job else { break };
         if job.control.is_cancelled() {
             let _ = output.send(OutputJob::Cancelled { job_id: job.job_id });
             continue;
         }
+        // History keeps what was said, "press enter" included.
+        let spoken = job.text.clone();
+        press_enter_by_voice(&mut job);
         let mut processed = process_job_text(&job, crate::config::dictation_profiles, || {
             let _ = events.send(WorkerEvent::Stage {
                 job_id: job.job_id,
@@ -538,7 +541,7 @@ fn run_processor_worker(
                 target: job.target,
                 result: Box::new(Ok(CompletedTranscript {
                     text: processed.text,
-                    raw: job.text,
+                    raw: spoken,
                     application: job.context.application,
                     timings: job.timings,
                     processing: processed.observation,
@@ -549,6 +552,29 @@ fn run_processor_worker(
             break;
         }
     }
+}
+
+/// A pasted dictation that ends with "press enter" loses the phrase and becomes a send,
+/// so Return is pressed after the paste.
+fn press_enter_by_voice(job: &mut ProcessorJob) {
+    if !matches!(job.target, TranscriptionTarget::Paste)
+        || !crate::app_settings::smart_editing().press_enter
+    {
+        return;
+    }
+    if let Some(rest) = crate::smart_editing::strip_press_enter(&job.text) {
+        tracing::info!(enter_only = rest.is_empty(), "press enter by voice");
+        job.text = rest;
+        job.target = TranscriptionTarget::Send;
+    }
+}
+
+/// Whether a send carries no text because "press enter" was all that was said.
+fn enter_only(target: TranscriptionTarget, completed: &CompletedTranscript) -> bool {
+    matches!(target, TranscriptionTarget::Send)
+        && completed.text.trim().is_empty()
+        && crate::smart_editing::strip_press_enter(&completed.raw)
+            .is_some_and(|rest| rest.is_empty())
 }
 
 /// Select the mode when the worker reaches the job. The stage precedes the
@@ -573,6 +599,35 @@ fn process_job_text(
     // The optional AI clean-up follows smart editing, so spoken commands like "new line"
     // are already applied, and precedes the dictionary, so snippets reach the caret as
     // written.
+    // Rewriting the selected text by voice (opt-in): the dictation is the instruction and
+    // the rewritten selection is pasted over it.
+    let rewrite_started = std::time::Instant::now();
+    if to_caret && let Some(rewrite) = crate::transforms::voice_rewrite(&text) {
+        processing();
+        let started = rewrite_started;
+        // On failure nothing is pasted: typing the instruction would replace the selection.
+        let (text, fallback) = match rewrite {
+            Ok(rewritten) => (rewritten, None),
+            Err(reason) => {
+                tracing::warn!(%reason, "voice rewrite failed; nothing pasted");
+                crate::notice::show(
+                    crate::desktop_ui::Glyph::Wand,
+                    "Selection not rewritten",
+                    reason.clone(),
+                );
+                (String::new(), Some(reason))
+            }
+        };
+        return crate::dictation_processor::Processed {
+            text,
+            observation: Some(crate::events::DictationProcessing {
+                profile: "Rewrite by voice".into(),
+                latency_ms: started.elapsed().as_millis() as u64,
+                fallback,
+            }),
+            transformations: Vec::new(),
+        };
+    }
     let polishing = to_caret && crate::polish::wanted(&text);
     if polishing || profiles.processes(&job.context) {
         processing();
@@ -854,7 +909,11 @@ fn finish_output(
                     return Err("dictation was cancelled".into());
                 }
                 let paste_started = Instant::now();
-                if !completed.text.trim().is_empty() {
+                let enter_only = enter_only(target, &completed);
+                if enter_only {
+                    let commit = || control.begin_output();
+                    paste("", PasteMode::Send, &commit).map_err(|error| error.to_string())?;
+                } else if !completed.text.trim().is_empty() {
                     let commit = || control.begin_output();
                     match target {
                         TranscriptionTarget::Paste => {
@@ -1936,6 +1995,43 @@ mod tests {
                 inference_ms: 0,
             },
         }
+    }
+
+    #[test]
+    fn press_enter_by_voice_turns_a_paste_into_a_send() {
+        // Smart editing defaults have "press enter" on.
+        let mut job = processing_job(TranscriptionTarget::Paste);
+        job.text = "Check the build. Press enter.".into();
+        press_enter_by_voice(&mut job);
+        assert!(matches!(job.target, TranscriptionTarget::Send));
+        assert_eq!(job.text, "Check the build.");
+
+        let mut plain = processing_job(TranscriptionTarget::Paste);
+        press_enter_by_voice(&mut plain);
+        assert!(matches!(plain.target, TranscriptionTarget::Paste));
+
+        // A transcription-service request is never sent.
+        let mut service = processing_job(TranscriptionTarget::Service);
+        service.text = "notes press enter".into();
+        press_enter_by_voice(&mut service);
+        assert!(matches!(service.target, TranscriptionTarget::Service));
+
+        let completed = |text: &str, raw: &str| CompletedTranscript {
+            text: text.into(),
+            raw: raw.into(),
+            application: None,
+            timings: plain.timings,
+            processing: None,
+        };
+        assert!(enter_only(
+            TranscriptionTarget::Send,
+            &completed("", "Press enter.")
+        ));
+        assert!(!enter_only(TranscriptionTarget::Send, &completed("", "um")));
+        assert!(!enter_only(
+            TranscriptionTarget::Send,
+            &completed("Done.", "Done. Press enter.")
+        ));
     }
 
     #[test]

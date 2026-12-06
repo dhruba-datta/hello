@@ -25,6 +25,9 @@ pub struct SmartEditing {
     pub bangla_punctuation: bool,
     /// How digits are written in Bangla sentences.
     pub bangla_digits: BanglaDigits,
+    /// "press enter" at the end of a dictation is left out and Return is pressed after
+    /// pasting. See [`strip_press_enter`].
+    pub press_enter: bool,
 }
 
 impl Default for SmartEditing {
@@ -37,6 +40,7 @@ impl Default for SmartEditing {
             end_with_period: true,
             bangla_punctuation: true,
             bangla_digits: BanglaDigits::Keep,
+            press_enter: true,
         }
     }
 }
@@ -52,6 +56,7 @@ impl SmartEditing {
             end_with_period: false,
             bangla_punctuation: false,
             bangla_digits: BanglaDigits::Keep,
+            press_enter: false,
         }
     }
 
@@ -105,6 +110,21 @@ impl BanglaDigits {
             _ => Self::Keep,
         }
     }
+}
+
+/// The dictation without a closing "press enter" (or "press return"), when it ends with
+/// one; the rest can be empty when that was all that was said. Only the very end counts,
+/// so "press enter to continue" in the middle of a sentence is left as it is.
+pub fn strip_press_enter(text: &str) -> Option<String> {
+    static PATTERN: OnceLock<Regex> = OnceLock::new();
+    let pattern = PATTERN.get_or_init(|| {
+        Regex::new(
+            r"(?i)(?:^|[\s,;:-]+)(?:press\s+(?:enter|return)|\u{09aa}\u{09cd}\u{09b0}\u{09c7}\u{09b8}\s+\u{098f}\u{09a8}\u{09cd}\u{099f}\u{09be}\u{09b0})[\s.!?\u{0964}]*$",
+        )
+        .expect("press enter pattern")
+    });
+    let found = pattern.find(text.trim_end())?;
+    Some(text[..found.start()].trim().to_string())
 }
 
 pub fn apply(text: &str, options: SmartEditing) -> String {
@@ -522,6 +542,31 @@ mod tests {
             ..SmartEditing::disabled()
         };
         assert_eq!(apply("see you soon ", only_period), "see you soon.");
+    }
+
+    #[test]
+    fn press_enter_at_the_end_is_taken_off() {
+        assert_eq!(
+            strip_press_enter("Fix the login bug. Press enter."),
+            Some("Fix the login bug.".into())
+        );
+        assert_eq!(
+            strip_press_enter("can you check this press enter"),
+            Some("can you check this".into())
+        );
+        assert_eq!(
+            strip_press_enter("Send it, press return!"),
+            Some("Send it".into())
+        );
+        assert_eq!(strip_press_enter("Press enter."), Some(String::new()));
+        assert_eq!(
+            strip_press_enter("কালকে দেখা হবে। প্রেস এন্টার"),
+            Some("কালকে দেখা হবে।".into())
+        );
+        assert_eq!(strip_press_enter("Press enter to continue."), None);
+        assert_eq!(strip_press_enter("I pressed enter twice"), None);
+        assert_eq!(strip_press_enter("express enter"), None);
+        assert_eq!(strip_press_enter(""), None);
     }
 
     #[test]

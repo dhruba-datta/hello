@@ -135,6 +135,10 @@ pub(crate) fn light_variant(hex: u32) -> u32 {
     match hex {
         // Backgrounds: window, sidebar, sheets.
         0x1c1c1e => 0xf5f5f7,
+        0x1e1e20 => 0xe9e9ec,
+        0x161618 => 0xfbfbfc,
+        0x2e2e33 => 0xd9d9de,
+        0x29292e => 0xe0e0e5,
         0x19191c => 0xebebf0,
         0x22212f => 0xf0f0f5,
         0x18181b => 0xe9e9ee,
@@ -143,7 +147,7 @@ pub(crate) fn light_variant(hex: u32) -> u32 {
         0x1d1d21 => 0xf3f3f6,
         0x09090a => 0xdedee3,
         // Cards, rows and their states.
-        0x242427 => 0xffffff,
+        0x242427 | 0x1f1f23 => 0xffffff,
         0x2c2c30 | 0x2c2c2f => 0xf2f2f5,
         0x2a2a2f => 0xededf1,
         0x36363c => 0xe5e5ea,
@@ -205,119 +209,129 @@ pub(crate) enum NavigationIcon {
     Appearance,
     Commands,
     Dictionary,
+    Snippets,
+    Transforms,
     General,
     History,
     HudLab,
     Meetings,
+    Home,
+    Insights,
     Modes,
-    Profile,
     Settings,
     Sounds,
     Typing,
+    Account,
+    Preferences,
+    Help,
+    Sidebar,
 }
 
 impl NavigationIcon {
-    /// Hello's own line icons: 24-unit strokes, drawn in white.
+    /// Lucide line icons (ISC licence), 24-unit strokes.
     fn line_icon(self) -> &'static str {
         match self {
             // Sliders.
             Self::General => {
-                r#"<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>"#
+                r#"<line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/>"#
             }
             // Microphone.
             Self::Settings => {
-                r#"<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M9 21h6"/>"#
+                r#"<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/>"#
             }
-            // Half-filled circle.
+            // Contrast.
             Self::Appearance => {
-                r##"<circle cx="12" cy="12" r="8.5"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="#ffffff"/>"##
+                r#"<circle cx="12" cy="12" r="10"/><path d="M12 18a6 6 0 0 0 0-12v12z"/>"#
             }
-            // Speaker with waves.
+            // Volume.
             Self::Sounds => {
-                r#"<path d="M11 5 6.5 8.5H4v7h2.5L11 19z"/><path d="M15 9a4.5 4.5 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11"/>"#
+                r#"<path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><path d="M16 9a5 5 0 0 1 0 6"/><path d="M19.364 18.364a9 9 0 0 0 0-12.728"/>"#
             }
-            // Stacked layers.
+            // Wand.
             Self::Modes => {
-                r#"<path d="m12 3.5 8.5 4.5-8.5 4.5L3.5 8z"/><path d="m3.5 12.5 8.5 4.5 8.5-4.5"/>"#
+                r#"<path d="m21.64 3.64-1.28-1.28a1.21 1.21 0 0 0-1.72 0L2.36 18.64a1.21 1.21 0 0 0 0 1.72l1.28 1.28a1.2 1.2 0 0 0 1.72 0L21.64 5.36a1.2 1.2 0 0 0 0-1.72"/><path d="m14 7 3 3"/><path d="M5 6v4"/><path d="M19 14v4"/><path d="M10 2v2"/><path d="M7 8H3"/><path d="M21 16h-4"/><path d="M11 3H9"/>"#
             }
-            // Terminal prompt.
+            // Terminal.
             Self::Commands => {
-                r#"<rect x="3" y="4.5" width="18" height="15" rx="3.5"/><path d="m7.5 9.5 2.5 2.5-2.5 2.5M12.5 14.5h4"/>"#
+                r#"<path d="m7 11 2-2-2-2"/><path d="M11 13h4"/><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/>"#
             }
             // Keyboard.
             Self::Typing => {
-                r#"<rect x="2.5" y="6" width="19" height="12" rx="3"/><path d="M6.5 10h1M10 10h1M13.5 10h1M17 10h.5M7.5 14h9"/>"#
+                r#"<path d="M10 8h.01"/><path d="M12 12h.01"/><path d="M14 8h.01"/><path d="M16 12h.01"/><path d="M18 8h.01"/><path d="M6 8h.01"/><path d="M7 16h10"/><path d="M8 12h.01"/><rect width="20" height="16" x="2" y="4" rx="2"/>"#
             }
             // Open book.
+            // Sparkles.
+            Self::Transforms => {
+                r#"<path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/><path d="M20 3v4"/><path d="M22 5h-4"/>"#
+            }
+            // Scissors.
+            Self::Snippets => {
+                r#"<circle cx="6" cy="6" r="3"/><path d="M8.12 8.12 12 12"/><path d="M20 4 8.12 15.88"/><circle cx="6" cy="18" r="3"/><path d="M14.8 14.8 20 20"/>"#
+            }
             Self::Dictionary => {
-                r#"<path d="M12 6.5c-1.6-1.4-3.8-2-6.5-2H4v13h1.5c2.7 0 4.9.6 6.5 2 1.6-1.4 3.8-2 6.5-2H20v-13h-1.5c-2.7 0-4.9.6-6.5 2z"/><path d="M12 6.5v13"/>"#
+                r#"<path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/>"#
             }
-            // Clock.
-            Self::History => r#"<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>"#,
-            // Person.
-            Self::Profile => {
-                r#"<circle cx="12" cy="8.5" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/>"#
+            // Clock turning back.
+            Self::History => {
+                r#"<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/>"#
             }
-            // Calendar.
-            Self::Meetings => {
-                r#"<rect x="3.5" y="5" width="17" height="15" rx="3"/><path d="M3.5 10h17M8.5 3v4M15.5 3v4"/>"#
+            // House.
+            Self::Home => {
+                r#"<path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>"#
+            }
+            // Bar chart.
+            Self::Insights => {
+                r#"<path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/>"#
+            }
+            // Record button.
+            Self::Meetings => r#"<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3"/>"#,
+            // Person in a circle.
+            Self::Account => {
+                r#"<circle cx="12" cy="12" r="10"/><circle cx="12" cy="10" r="3"/><path d="M7 20.662V19a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v1.662"/>"#
+            }
+            // Gear.
+            // Circle with a question mark.
+            Self::Help => {
+                r#"<circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/>"#
+            }
+            // Panel with a left column.
+            Self::Sidebar => {
+                r#"<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/>"#
+            }
+            Self::Preferences => {
+                r#"<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>"#
             }
             // Pulse line.
-            Self::Activity => r#"<path d="M3 12h4l2.5-6 5 12 2.5-6h4"/>"#,
+            Self::Activity => {
+                r#"<path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/>"#
+            }
             // Flask.
             Self::HudLab => {
-                r#"<path d="M9 3.5h6M10 3.5v5.5L4.8 18.6A1.6 1.6 0 0 0 6.2 21h11.6a1.6 1.6 0 0 0 1.4-2.4L14 9V3.5"/>"#
+                r#"<path d="M14 2v6a2 2 0 0 0 .245.96l5.51 10.08A2 2 0 0 1 18 22H6a2 2 0 0 1-1.755-2.96l5.51-10.08A2 2 0 0 0 10 8V2"/><path d="M6.453 15h11.094"/><path d="M8.5 2h7"/>"#
             }
         }
     }
 }
 
-impl NavigationIcon {
-    /// Each page's own colour, like the icons in System Settings.
-    fn tint(self) -> u32 {
-        match self {
-            Self::General | Self::Profile | Self::HudLab => 0x8e8e93,
-            Self::Settings => TINT_BLUE,
-            Self::Typing => TINT_TEAL,
-            Self::Appearance => 0x48484a,
-            Self::Sounds => TINT_PINK,
-            Self::Modes => TINT_PURPLE,
-            Self::Commands => 0x34c759,
-            Self::Dictionary => TINT_ORANGE,
-            Self::Meetings => 0xff453a,
-            Self::History | Self::Activity => TINT_INDIGO,
-        }
-    }
-}
-
-/// A white line icon on a rounded colour tile, like the sidebar in System Settings.
-/// Rendered from SVG at 4x its 24-unit grid so the strokes stay crisp on Retina
-/// displays.
-fn navigation_icon(icon: NavigationIcon) -> AnyElement {
+/// A thin one-colour line icon, drawn in the current text colour. Rendered from SVG at
+/// 4x its 24-unit grid so the strokes stay crisp on Retina displays.
+pub(crate) fn navigation_icon(icon: NavigationIcon, selected: bool) -> AnyElement {
+    let color = if selected { rgb(TEXT) } else { rgb(MUTED) };
+    let hex = |channel: f32| (channel.clamp(0.0, 1.0) * 255.0).round() as u8;
     let svg = format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{}</svg>"##,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 24 24" fill="none" stroke="#{:02x}{:02x}{:02x}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{}</svg>"##,
+        hex(color.r),
+        hex(color.g),
+        hex(color.b),
         icon.line_icon()
     );
-    let tint = icon.tint();
-    div()
-        .size(px(22.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(6.0))
-        .bg(gpui::linear_gradient(
-            180.0,
-            gpui::linear_color_stop(gpui::rgb(mix_hex(tint, 0xffffff, 0.12)), 0.0),
-            gpui::linear_color_stop(gpui::rgb(tint), 1.0),
-        ))
-        .child(
-            img(Arc::new(Image::from_bytes(
-                ImageFormat::Svg,
-                svg.into_bytes(),
-            )))
-            .size(px(14.0)),
-        )
-        .into_any_element()
+    img(Arc::new(Image::from_bytes(
+        ImageFormat::Svg,
+        svg.into_bytes(),
+    )))
+    .flex_none()
+    .size(px(16.0))
+    .into_any_element()
 }
 
 #[cfg(target_os = "macos")]
@@ -340,9 +354,7 @@ fn plus_icon() -> AnyElement {
         .into_any_element()
 }
 
-pub(crate) const SIDEBAR_WIDTH: f32 = 220.0;
-/// Secondary text on the glass sidebar: translucent white reads on any backdrop.
-pub(crate) const SIDEBAR_SECONDARY: u32 = 0x8e8e96ff;
+pub(crate) const SIDEBAR_WIDTH: f32 = 208.0;
 
 /// A color with alpha (0xRRGGBBAA). Fills inside cards are translucent white
 /// so they layer over whatever solid surface holds them. Draw with [`tone`].
@@ -353,24 +365,21 @@ pub(crate) fn tone(tone: Tone) -> Rgba {
     rgba(tone.0)
 }
 
-/// The window behind the sidebar.
-pub(crate) const WINDOW: Tone = Tone(0x1c1c1eff);
-/// The pane content beside the sidebar.
-pub(crate) const CONTENT: Tone = Tone(0x1c1c1eff);
+/// The window behind the sidebar; the sidebar has no fill of its own.
+pub(crate) const WINDOW: Tone = Tone(0x1e1e20ff);
+/// The rounded, recessed page area beside the sidebar.
+pub(crate) const CONTENT: Tone = Tone(0x161618ff);
 /// A recessed list column inside a sheet.
 pub(crate) const SIDEBAR: Tone = Tone(0x19191cff);
 /// The sidebar: solid and neutral, a shade apart from the content like Finder's.
-const SIDEBAR_TOP: u32 = 0x1d1d21;
-const SIDEBAR_BOTTOM: u32 = 0x18181b;
-const NAV_SELECTED: u32 = 0x2f2f36;
-const NAV_SELECTED_EDGE: u32 = 0x3b3b44;
-const NAV_HOVER: u32 = 0x25252b;
+const NAV_SELECTED: u32 = 0x2e2e33;
+pub(crate) const NAV_HOVER: u32 = 0x29292e;
 /// Modal sheets such as the model picker: solid so nothing bleeds through.
 pub(crate) const SHEET: u32 = 0x1f1f22;
 /// Recessed wells for controls inside cards.
 pub(crate) const CANVAS: Tone = Tone(0x18181bff);
 /// Grouped cards. Every surface is opaque so nothing behind shows through.
-pub(crate) const SURFACE: Tone = Tone(0x242427ff);
+pub(crate) const SURFACE: Tone = Tone(0x1f1f23ff);
 pub(crate) const SURFACE_HOVER: Tone = Tone(0x2c2c30ff);
 pub(crate) const SURFACE_SELECTED: Tone = Tone(0x36363cff);
 const SEGMENTED_ITEM_HOVER: Tone = Tone(0x2a2a2fff);
@@ -395,7 +404,7 @@ pub(crate) const DANGER_BORDER: u32 = 0x6b2a2c;
 pub(crate) const CONTROL_HEIGHT: f32 = 32.0;
 pub(crate) const TEXT_INPUT_HEIGHT: f32 = 34.0;
 pub(crate) const MULTILINE_INPUT_HEIGHT: f32 = 76.0;
-pub(crate) const PANEL_RADIUS: f32 = 14.0;
+pub(crate) const PANEL_RADIUS: f32 = 12.0;
 pub(crate) const COMPACT_PANEL_HEADER_HEIGHT: f32 = 38.0;
 pub(crate) const SECTION_GAP: f32 = 8.0;
 
@@ -409,58 +418,37 @@ pub(crate) fn window_frame() -> Div {
         .text_color(rgb(TEXT))
 }
 
-/// The sidebar runs the full height of the window with the traffic lights
-/// at its top, like Finder and System Settings.
+/// The sidebar runs the full height of the window with the traffic lights at its top. It
+/// has no fill: it sits on the window, and the page area beside it is a recessed panel.
 pub(crate) fn sidebar_frame() -> Div {
-    div()
-        .flex_none()
-        .border_r_1()
-        .border_color(rgb(0x2c2c32))
-        .bg(gpui::linear_gradient(
-            180.0,
-            gpui::linear_color_stop(rgb(SIDEBAR_TOP), 0.0),
-            gpui::linear_color_stop(rgb(SIDEBAR_BOTTOM), 0.55),
-        ))
+    div().flex_none()
 }
 
+/// One plain row of the sidebar: a thin icon and the page name, with a quiet fill when
+/// selected.
 pub(crate) fn navigation_item(icon: NavigationIcon, selected: bool) -> Div {
     div()
-        .h(px(32.0))
-        .px(px(6.0))
+        .h(px(30.0))
+        .px(px(8.0))
         .flex()
         .items_center()
-        .gap_2()
-        .rounded(px(9.0))
-        .border_1()
+        .gap(px(9.0))
+        .rounded(px(7.0))
         .text_size(px(13.0))
         .font_weight(if selected {
-            FontWeight::SEMIBOLD
-        } else {
             FontWeight::MEDIUM
+        } else {
+            FontWeight::NORMAL
         })
-        .text_color(if selected { rgb(TEXT) } else { rgb(TEXT_SOFT) })
-        .when(selected, |item| {
-            item.bg(rgb(NAV_SELECTED))
-                .border_color(rgb(NAV_SELECTED_EDGE))
-        })
-        .when(!selected, |item| {
-            item.border_color(rgba(0x00000000))
-                .hover(|item| item.bg(rgb(NAV_HOVER)))
-        })
-        .child(
-            div()
-                .size(px(22.0))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(navigation_icon(icon)),
-        )
+        .text_color(rgb(TEXT))
+        .when(selected, |item| item.bg(rgb(NAV_SELECTED)))
+        .when(!selected, |item| item.hover(|item| item.bg(rgb(NAV_HOVER))))
+        .child(navigation_icon(icon, selected))
 }
 
 /// The one content width every pane is bounded to. Headers and bodies share
 /// it; panes must not introduce their own content widths.
-pub(crate) const PANE_CONTENT_WIDTH: f32 = 940.0;
+pub(crate) const PANE_CONTENT_WIDTH: f32 = 880.0;
 
 /// The one fixed list-column width every list+detail pane uses.
 pub(crate) const PANE_LIST_WIDTH: f32 = 320.0;
@@ -498,7 +486,7 @@ pub(crate) fn list_row(selected: bool) -> Div {
         .flex()
         .flex_col()
         .gap_1()
-        .rounded(px(10.0))
+        .rounded(px(8.0))
         .when(selected, |row| {
             row.bg(tone(LIST_ROW_SELECTED))
                 .hover(|row| row.bg(tone(LIST_ROW_SELECTED_HOVER)))
@@ -558,17 +546,16 @@ pub(crate) fn pane_body() -> Div {
 /// clickable header action renders this.
 pub(crate) fn header_button(label: impl IntoElement) -> Div {
     div()
-        .h(px(30.0))
-        .px(px(14.0))
+        .h(px(28.0))
+        .px(px(12.0))
         .flex()
         .items_center()
-        .rounded_full()
-        .border_1()
-        .border_color(rgb(0x3a3a40))
+        .rounded(px(8.0))
         .bg(rgb(0x2c2c31))
-        .text_size(px(12.0))
-        .text_color(rgb(TEXT_SOFT))
-        .hover(|button| button.bg(rgb(0x36363c)).text_color(rgb(TEXT)))
+        .text_size(px(12.5))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(rgb(TEXT))
+        .hover(|button| button.opacity(0.85))
         .child(label)
 }
 
@@ -709,37 +696,16 @@ pub(crate) fn toggle(position: f32) -> AnyElement {
         .into_any_element()
 }
 
-/// Group headings read like Apple's grouped lists: title case, not all caps.
-/// Words that stay in capitals in headings.
-const HEADING_ACRONYMS: [&str; 3] = ["AI", "API", "URL"];
-
-fn heading_case(label: &str) -> String {
-    label
-        .split(' ')
-        .map(|word| {
-            if HEADING_ACRONYMS.contains(&word) {
-                return word.to_string();
-            }
-            let lower = word.to_lowercase();
-            let mut chars = lower.chars();
-            match chars.next() {
-                Some(first) => first.to_uppercase().chain(chars).collect(),
-                None => String::new(),
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
+/// A quiet section label: small capitals in the faint colour.
 pub(crate) fn settings_section_label(label: &'static str) -> AnyElement {
     div()
-        .pt_7()
-        .pb_2()
-        .px_1()
-        .text_size(px(13.0))
+        .pt(px(22.0))
+        .pb(px(8.0))
+        .px(px(2.0))
+        .text_size(px(11.0))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(TEXT_SOFT))
-        .child(heading_case(label))
+        .text_color(rgb(FAINT))
+        .child(label.to_uppercase())
         .into_any_element()
 }
 
@@ -752,12 +718,12 @@ pub(crate) fn settings_copy(title: &'static str, description: impl IntoElement) 
         .child(
             div()
                 .text_size(px(13.0))
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(FontWeight::MEDIUM)
                 .child(title),
         )
         .child(
             div()
-                .text_size(px(11.0))
+                .text_size(px(12.0))
                 .text_color(rgb(MUTED))
                 .child(description),
         )
@@ -873,13 +839,13 @@ pub(crate) fn settings_row(
 ) -> Div {
     div()
         .w_full()
-        .min_h(px(72.0))
-        .px_4()
-        .py_3()
+        .min_h(px(58.0))
+        .px(px(14.0))
+        .py(px(12.0))
         .flex()
         .items_center()
         .justify_between()
-        .gap_4()
+        .gap(px(16.0))
         .border_b_1()
         .border_color(tone(LINE))
         .child(
@@ -1024,18 +990,22 @@ pub(crate) enum Glyph {
     Apps,
     Bolt,
     Book,
+    Check,
     Clock,
+    Close,
     Copy,
     Cursor,
     Globe,
     Keyboard,
     Layers,
     Mic,
+    More,
     Pencil,
     People,
     Plus,
     Power,
     Replace,
+    Search,
     Sparkles,
     Speed,
     Star,
@@ -1096,6 +1066,12 @@ impl Glyph {
             Self::Wand => {
                 r#"<path d="m4 20 11-11M13 7l4 4"/><path d="M17 3v3M15.5 4.5h3M20 8v2M19 9h2"/>"#
             }
+            Self::Check => r#"<path d="M5 12.5 10 17.5 19 7"/>"#,
+            Self::Close => r#"<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>"#,
+            Self::More => {
+                r#"<circle cx="5.5" cy="12" r="0.9"/><circle cx="12" cy="12" r="0.9"/><circle cx="18.5" cy="12" r="0.9"/>"#
+            }
+            Self::Search => r#"<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/>"#,
         }
     }
 }
@@ -1133,30 +1109,17 @@ pub(crate) fn glyph(glyph: Glyph, size: f32, color: u32) -> AnyElement {
     .into_any_element()
 }
 
-/// A rounded tinted square holding a white glyph.
-pub(crate) fn glyph_badge(icon: Glyph, size: f32, tint: u32) -> AnyElement {
-    // On white cards a pale tint would wash out the white glyph, so the
-    // light theme uses a fuller fill, like the icons in System Settings.
-    let (border, top, bottom) = if is_light() {
-        (0.9, 0.92, 0.78)
-    } else {
-        (0.45, 0.42, 0.26)
-    };
+/// A plain line glyph in the muted colour, sized from the old badge size. The tint is kept
+/// in the signature for callers but no longer colours anything: the look is one-colour.
+pub(crate) fn glyph_badge(icon: Glyph, size: f32, _tint: u32) -> AnyElement {
+    let icon_size = (size * 0.5).clamp(14.0, 20.0);
     div()
-        .size(px(size))
+        .size(px(icon_size))
         .flex_none()
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(size * 0.3))
-        .border_1()
-        .border_color(tinted(tint, border))
-        .bg(gpui::linear_gradient(
-            180.0,
-            gpui::linear_color_stop(tinted(tint, top), 0.0),
-            gpui::linear_color_stop(tinted(tint, bottom), 1.0),
-        ))
-        .child(glyph(icon, size * 0.52, 0xffffff))
+        .child(glyph(icon, icon_size, MUTED))
         .into_any_element()
 }
 
@@ -1181,9 +1144,7 @@ fn chip_frame() -> Div {
         .flex_none()
         .items_center()
         .gap(px(6.0))
-        .rounded_full()
-        .border_1()
-        .border_color(rgb(0x37373e))
+        .rounded(px(6.0))
         .bg(rgb(0x2b2b30))
         .text_size(px(11.0))
         .text_color(rgb(TEXT_SOFT))
@@ -1192,65 +1153,30 @@ fn chip_frame() -> Div {
 /// A header action with a leading glyph, styled like [`header_button`].
 pub(crate) fn glyph_button(icon: Glyph, label: impl IntoElement) -> Div {
     div()
-        .h(px(30.0))
-        .pl(px(11.0))
-        .pr(px(14.0))
+        .h(px(28.0))
+        .pl(px(10.0))
+        .pr(px(12.0))
         .flex()
         .items_center()
-        .gap(px(7.0))
-        .rounded_full()
-        .border_1()
-        .border_color(rgb(0x3a3a40))
+        .gap(px(6.0))
+        .rounded(px(8.0))
         .bg(rgb(0x2c2c31))
-        .text_size(px(12.0))
-        .text_color(rgb(TEXT_SOFT))
-        .hover(|button| button.bg(rgb(0x36363c)).text_color(rgb(TEXT)))
-        .child(glyph(icon, 13.0, 0xd1d1d6))
+        .text_size(px(12.5))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(rgb(TEXT))
+        .hover(|button| button.opacity(0.85))
+        .child(glyph(icon, 13.0, TEXT))
         .child(label)
 }
 
-/// A pane header with a one-line explanation under the title.
+/// A pane header. The one-line explanation is no longer shown: pages carry only their
+/// title.
 pub(crate) fn pane_header_with_subtitle(
     title: &'static str,
-    subtitle: &'static str,
+    _subtitle: &'static str,
     action: Option<AnyElement>,
 ) -> AnyElement {
-    div()
-        .h(px(84.0))
-        .px_8()
-        .flex_none()
-        .flex()
-        .justify_center()
-        .child(
-            div()
-                .h_full()
-                .w_full()
-                .max_w(px(PANE_CONTENT_WIDTH))
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_4()
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(3.0))
-                        .child(
-                            div()
-                                .text_size(px(26.0))
-                                .font_weight(FontWeight::BOLD)
-                                .child(title),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.5))
-                                .text_color(rgb(MUTED))
-                                .child(subtitle),
-                        ),
-                )
-                .when_some(action, |header, action| header.child(action)),
-        )
-        .into_any_element()
+    pane_header_with_action(title, action)
 }
 
 /// A panel title: tinted badge, title and one line of explanation.
@@ -1300,18 +1226,15 @@ pub(crate) fn group_heading(label: impl Into<String>, count: Option<usize>) -> D
         .gap_2()
         .child(
             div()
-                .text_size(px(11.5))
+                .text_size(px(11.0))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(MUTED))
-                .child(heading_case(&label.into())),
+                .text_color(rgb(FAINT))
+                .child(label.into().to_uppercase()),
         )
         .when_some(count, |heading, count| {
             heading.child(
                 div()
-                    .px(px(6.0))
-                    .rounded_full()
-                    .bg(rgb(0x2e2e34))
-                    .text_size(px(10.0))
+                    .text_size(px(11.0))
                     .text_color(rgb(FAINT))
                     .child(count.to_string()),
             )
@@ -1321,15 +1244,8 @@ pub(crate) fn group_heading(label: impl Into<String>, count: Option<usize>) -> D
 #[cfg(test)]
 mod tests {
     use super::{
-        ACCENT, ACCENT_SOFT, TINT_BLUE, accent_variant_for, heading_case, segmented_geometry,
-        split_sided_keycap,
+        ACCENT, ACCENT_SOFT, TINT_BLUE, accent_variant_for, segmented_geometry, split_sided_keycap,
     };
-
-    #[test]
-    fn headings_keep_acronyms_in_capitals() {
-        assert_eq!(heading_case("AI POLISH"), "AI Polish");
-        assert_eq!(heading_case("SMART EDITING"), "Smart Editing");
-    }
 
     #[test]
     fn accents_follow_the_macs_accent_colour() {

@@ -189,6 +189,13 @@ pub fn run(shutdown: &'static AtomicBool, launch: Launch) -> Result<()> {
         Launch::Shell(shell_preview) => (None, false, false, Some(shell_preview)),
     };
     shutdown.store(false, Ordering::Relaxed);
+    let patched = crate::window_key_fix::install();
+    tracing::info!(patched, "installed the key-window fix");
+    let zoom = crate::window_zoom::install();
+    tracing::info!(zoom, "set the window zoom size");
+    if listener.is_some() {
+        crate::ui_watchdog::start();
+    }
     crate::keyboard::initialize_layout()?;
     let settings = if shell_preview.is_some() {
         AppSettings::default()
@@ -223,6 +230,7 @@ pub fn run(shutdown: &'static AtomicBool, launch: Launch) -> Result<()> {
         .transpose()?;
     let (developer_sender, developer_receiver) = mpsc::sync_channel(8);
     let (recognition_control_sender, recognition_control_receiver) = mpsc::sync_channel(8);
+    crate::hands_free_buttons::connect(recognition_control_sender.clone());
     let local_api = event_log
         .as_ref()
         .map(|events| {
@@ -253,6 +261,8 @@ pub fn run(shutdown: &'static AtomicBool, launch: Launch) -> Result<()> {
             loop {
                 preview_sender.send(DictationIndicatorEvent::Started);
                 thread::sleep(Duration::from_millis(450));
+                // Shown locked hands-free, with the Finish and Cancel buttons.
+                preview_sender.send(DictationIndicatorEvent::HandsFree(true));
                 let started = Instant::now();
                 while started.elapsed() < Duration::from_secs(5) {
                     let wave = (started.elapsed().as_secs_f32() * 5.0).sin() * 0.5 + 0.5;
@@ -413,7 +423,8 @@ pub fn run(shutdown: &'static AtomicBool, launch: Launch) -> Result<()> {
             KeyBinding::new("cmd-,", crate::app_window::ShowGeneral, None),
             KeyBinding::new("cmd-0", crate::app_window::ShowProfile, None),
             KeyBinding::new("cmd-1", crate::app_window::ShowGeneral, None),
-            // ⌘1–⌘9 follow the sidebar from the top.
+            // ⌘0–⌘9 are kept from 1.0.10 so muscle memory still works; settings pages open
+            // in the Settings sheet.
             KeyBinding::new("cmd-2", crate::app_window::ShowSettings, None),
             KeyBinding::new("cmd-3", crate::app_window::ShowDictionary, None),
             KeyBinding::new("cmd-4", crate::app_window::ShowModes, None),
@@ -499,19 +510,18 @@ pub fn run(shutdown: &'static AtomicBool, launch: Launch) -> Result<()> {
             Menu {
                 name: "View".into(),
                 items: vec![
-                    MenuItem::action("Profile", crate::app_window::ShowProfile),
-                    MenuItem::separator(),
-                    MenuItem::action("General", crate::app_window::ShowGeneral),
-                    MenuItem::separator(),
-                    MenuItem::action("Dictation", crate::app_window::ShowSettings),
+                    // The sidebar's pages, in its order, then the Settings sheet's tabs.
+                    MenuItem::action("Home", crate::app_window::ShowHome),
+                    MenuItem::action("Notetaker", crate::app_window::ShowNotetaker),
+                    MenuItem::action("Insights", crate::app_window::ShowProfile),
                     MenuItem::action("Dictionary", crate::app_window::ShowDictionary),
+                    MenuItem::action("History", crate::app_window::ShowHistory),
                     MenuItem::action("Modes", crate::app_window::ShowModes),
                     MenuItem::action("Commands", crate::app_window::ShowCommands),
                     MenuItem::action("Typing", crate::app_window::ShowTyping),
                     MenuItem::separator(),
-                    MenuItem::action("Notetaker", crate::app_window::ShowNotetaker),
-                    MenuItem::action("History", crate::app_window::ShowHistory),
-                    MenuItem::separator(),
+                    MenuItem::action("General", crate::app_window::ShowGeneral),
+                    MenuItem::action("Dictation", crate::app_window::ShowSettings),
                     MenuItem::action("Appearance", crate::app_window::ShowAppearance),
                     MenuItem::action("Sounds", crate::app_window::ShowSounds),
                 ],
@@ -589,6 +599,7 @@ pub fn run(shutdown: &'static AtomicBool, launch: Launch) -> Result<()> {
                 name: "Window".into(),
                 items: vec![
                     MenuItem::action("Minimize", crate::app_window::MinimizeWindow),
+                    MenuItem::action("Zoom", crate::app_window::ZoomWindow),
                     MenuItem::action("Enter Full Screen", crate::app_window::ToggleFullscreen),
                 ],
             },
@@ -742,6 +753,7 @@ async fn drive_ui(
     let mut heartbeat_at = Instant::now();
 
     loop {
+        crate::ui_watchdog::turn();
         if shutdown.load(Ordering::Relaxed) {
             ui.transcription_preparation.cancel();
             let _ = cx.update(|cx| cx.quit());

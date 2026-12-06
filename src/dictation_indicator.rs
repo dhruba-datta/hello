@@ -25,7 +25,9 @@ use objc2_quartz_core::CALayer;
 
 use crate::app_settings::{IndicatorAlignment, IndicatorPosition, IndicatorStyle};
 
-const WINDOW_WIDTH: f32 = 112.0;
+const WINDOW_WIDTH: f32 = 128.0;
+
+const INDICATOR_SHADER: &str = include_str!("dictation_indicator.metal");
 const WINDOW_HEIGHT: f32 = 64.0;
 const CAPSULE_WIDTH: f32 = 56.0;
 const CAPSULE_HEIGHT: f32 = 16.0;
@@ -59,16 +61,34 @@ pub enum DictationIndicatorEvent {
     Reset,
     Configure(HudTuning),
     Started,
-    Meter { average: f32, peak: f32 },
-    Submitted { job_id: u64 },
-    Transcribing { job_id: u64 },
-    Processing { job_id: u64 },
+    Meter {
+        average: f32,
+        peak: f32,
+    },
+    Submitted {
+        job_id: u64,
+    },
+    Transcribing {
+        job_id: u64,
+    },
+    Processing {
+        job_id: u64,
+    },
     Discarded,
     Cancelled,
-    JobCompleted { job_id: u64 },
-    JobCancelled { job_id: u64 },
-    JobFailed { job_id: u64 },
+    JobCompleted {
+        job_id: u64,
+    },
+    JobCancelled {
+        job_id: u64,
+    },
+    JobFailed {
+        job_id: u64,
+    },
     Failed,
+    /// The dictation is locked hands-free (or no longer is): show or hide the Finish and
+    /// Cancel buttons beside the pill.
+    HandsFree(bool),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -105,6 +125,7 @@ pub struct DictationIndicatorSender(Sender<DictationIndicatorEvent>);
 
 impl DictationIndicatorSender {
     pub fn send(&self, event: DictationIndicatorEvent) {
+        crate::ui_watchdog::note_indicator_event(&event);
         if matches!(event, DictationIndicatorEvent::Started) {
             // Load the AI polish model while the person speaks.
             crate::polish::prewarm();
@@ -134,48 +155,130 @@ pub fn channel() -> (DictationIndicatorSender, Receiver<DictationIndicatorEvent>
     (DictationIndicatorSender(sender), receiver)
 }
 
+/// Events kept while the indicator is still being prepared, replayed once it is ready.
+/// Voice levels are left out: they come many times a second and only the next ones matter.
+const MAX_PENDING_EVENTS: usize = 256;
+/// Preparing normally takes a few milliseconds; past this it is worth a line in the log.
+const SLOW_PREPARATION: Duration = Duration::from_secs(3);
+
 pub struct DictationIndicatorUi {
     indicator: Option<MetalIndicator>,
+    preparing: Option<Preparation>,
+    pending: Vec<DictationIndicatorEvent>,
+}
+
+struct Preparation {
+    receiver: Receiver<Result<MetalResources, String>>,
+    started: Instant,
+    reported_slow: bool,
+}
+
+impl Preparation {
+    fn start() -> Self {
+        let (sender, receiver) = mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("indicator-prepare".into())
+            .spawn(move || {
+                let _ = sender.send(MetalResources::prepare());
+            });
+        if let Err(error) = spawned {
+            tracing::error!(%error, "could not start preparing the dictation indicator");
+        }
+        Self {
+            receiver,
+            started: Instant::now(),
+            reported_slow: false,
+        }
+    }
 }
 
 impl DictationIndicatorUi {
+    /// Starts preparing the indicator in the background and returns at once, so the
+    /// main thread (and with it every window) never waits for Metal.
     pub fn new() -> Self {
-        let started = Instant::now();
-        let indicator = match MetalIndicator::new() {
-            Ok(indicator) => {
-                tracing::info!(
-                    initialization_ms = started.elapsed().as_millis(),
-                    "Metal dictation indicator prewarmed"
-                );
-                Some(indicator)
-            }
-            Err(error) => {
-                tracing::error!(%error, "could not prewarm Metal dictation indicator");
-                None
-            }
-        };
-        Self { indicator }
+        Self {
+            indicator: None,
+            preparing: Some(Preparation::start()),
+            pending: Vec::new(),
+        }
     }
 
     pub fn handle(&mut self, event: DictationIndicatorEvent, _cx: &mut App) {
-        if self.indicator.is_none() && matches!(event, DictationIndicatorEvent::Started) {
-            match MetalIndicator::new() {
-                Ok(indicator) => self.indicator = Some(indicator),
-                Err(error) => {
-                    tracing::error!(%error, "could not create Metal dictation indicator");
-                    return;
-                }
-            }
-        }
+        self.finish_preparing();
         if let Some(indicator) = &mut self.indicator {
             indicator.handle(event);
+            return;
         }
+        if self.preparing.is_none() && matches!(event, DictationIndicatorEvent::Started) {
+            // An earlier attempt failed; try again for this recording.
+            self.preparing = Some(Preparation::start());
+        }
+        keep_pending(&mut self.pending, event);
     }
 
     pub fn follow_pointer(&mut self, _cx: &mut App) {
+        self.finish_preparing();
         if let Some(indicator) = &mut self.indicator {
             indicator.maintain();
         }
+    }
+
+    /// Builds the indicator once its Metal resources are ready, then shows whatever
+    /// happened meanwhile (a recording that already started appears straight away).
+    fn finish_preparing(&mut self) {
+        let Some(preparation) = &mut self.preparing else {
+            return;
+        };
+        let result = match preparation.receiver.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => {
+                let waited = preparation.started.elapsed();
+                if waited >= SLOW_PREPARATION && !preparation.reported_slow {
+                    preparation.reported_slow = true;
+                    tracing::warn!(
+                        waited_ms = waited.as_millis() as u64,
+                        "the dictation indicator is still being prepared"
+                    );
+                }
+                return;
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Err("the indicator preparation stopped without an answer".to_string())
+            }
+        };
+        let started = preparation.started;
+        self.preparing = None;
+        match result.and_then(MetalIndicator::new) {
+            Ok(mut indicator) => {
+                tracing::info!(
+                    initialization_ms = started.elapsed().as_millis(),
+                    replayed = self.pending.len(),
+                    "Metal dictation indicator prewarmed"
+                );
+                for event in self.pending.drain(..) {
+                    indicator.handle(event);
+                }
+                self.indicator = Some(indicator);
+            }
+            Err(error) => {
+                tracing::error!(%error, "could not prepare the Metal dictation indicator");
+                // The next recording starts a new attempt.
+                self.pending.clear();
+            }
+        }
+    }
+}
+
+fn keep_pending(pending: &mut Vec<DictationIndicatorEvent>, event: DictationIndicatorEvent) {
+    match event {
+        DictationIndicatorEvent::Meter { .. } => {}
+        // A reset makes everything before it irrelevant.
+        DictationIndicatorEvent::Reset => {
+            pending.retain(|kept| matches!(kept, DictationIndicatorEvent::Configure(_)));
+            pending.push(event);
+        }
+        _ if pending.len() < MAX_PENDING_EVENTS => pending.push(event),
+        _ => {}
     }
 }
 
@@ -185,12 +288,14 @@ struct MetalIndicator {
     display_link: CVDisplayLink,
     display_link_context: *const SharedRenderer,
     ordered: bool,
+    hands_free: bool,
+    buttons: Option<crate::hands_free_buttons::HandsFreeButtons>,
 }
 
 impl MetalIndicator {
-    fn new() -> Result<Self, String> {
+    fn new(resources: MetalResources) -> Result<Self, String> {
         let mtm = MainThreadMarker::new().ok_or("indicator must be created on the main thread")?;
-        let renderer = Arc::new(SharedRenderer::new()?);
+        let renderer = Arc::new(SharedRenderer::new(resources)?);
         let frame = NSRect::new(
             NSPoint::new(0.0, 0.0),
             NSSize::new(f64::from(WINDOW_WIDTH), f64::from(WINDOW_HEIGHT)),
@@ -245,12 +350,25 @@ impl MetalIndicator {
             display_link,
             display_link_context,
             ordered: false,
+            hands_free: false,
+            buttons: None,
         };
         indicator.position_on_pointer_screen();
         Ok(indicator)
     }
 
     fn handle(&mut self, event: DictationIndicatorEvent) {
+        match event {
+            DictationIndicatorEvent::HandsFree(on) => self.hands_free = on,
+            // Any end of the recording takes the buttons away.
+            DictationIndicatorEvent::Reset
+            | DictationIndicatorEvent::Started
+            | DictationIndicatorEvent::Submitted { .. }
+            | DictationIndicatorEvent::Discarded
+            | DictationIndicatorEvent::Cancelled
+            | DictationIndicatorEvent::Failed => self.hands_free = false,
+            _ => {}
+        }
         self.renderer.handle(event);
         if matches!(event, DictationIndicatorEvent::Started) {
             self.position_on_pointer_screen();
@@ -272,7 +390,10 @@ impl MetalIndicator {
                 self.window.orderFrontRegardless();
                 self.ordered = true;
             }
+            self.place_buttons();
         } else {
+            self.hands_free = false;
+            self.place_buttons();
             if self.display_link.is_running() {
                 let _ = self.display_link.stop();
             }
@@ -281,6 +402,35 @@ impl MetalIndicator {
                 self.ordered = false;
             }
         }
+    }
+
+    /// Show the hands-free buttons beside the pill, or hide them.
+    fn place_buttons(&mut self) {
+        use crate::hands_free_buttons::{ButtonSides, HandsFreeButtons};
+        if !(self.hands_free && self.ordered) {
+            if let Some(buttons) = &mut self.buttons {
+                buttons.hide();
+            }
+            return;
+        }
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let (style, _, alignment) = self.renderer.placement();
+        let sides = match alignment {
+            IndicatorAlignment::Left => ButtonSides::Right,
+            IndicatorAlignment::Center => ButtonSides::Around,
+            IndicatorAlignment::Right => ButtonSides::Left,
+        };
+        let frame = self.window.frame();
+        // The pill is centred in the indicator window.
+        let center = NSPoint::new(
+            frame.origin.x + frame.size.width / 2.0,
+            frame.origin.y + frame.size.height / 2.0,
+        );
+        self.buttons
+            .get_or_insert_with(|| HandsFreeButtons::new(mtm))
+            .show(center, f64::from(recording_width(style)), sides);
     }
 
     fn position_on_pointer_screen(&mut self) {
@@ -371,9 +521,9 @@ unsafe impl Send for SharedRenderer {}
 unsafe impl Sync for SharedRenderer {}
 
 impl SharedRenderer {
-    fn new() -> Result<Self, String> {
+    fn new(resources: MetalResources) -> Result<Self, String> {
         Ok(Self {
-            renderer: Mutex::new(MetalRenderer::new()?),
+            renderer: Mutex::new(MetalRenderer::new(resources)?),
             active: AtomicBool::new(false),
         })
     }
@@ -484,9 +634,14 @@ fn recording_width(style: IndicatorStyle) -> f32 {
 fn transcribing_width(style: IndicatorStyle) -> f32 {
     match style {
         IndicatorStyle::Classic => CAPSULE_HEIGHT,
+        // Wave grows a little to make room for the spinner at its right end.
+        IndicatorStyle::Wave => WAVE_PROCESSING_WIDTH,
         other => recording_width(other),
     }
 }
+
+/// The Wave pill while Hello works on the text: the frozen bars plus a spinner.
+const WAVE_PROCESSING_WIDTH: f32 = 80.0;
 
 #[repr(C, align(8))]
 #[derive(Clone, Copy)]
@@ -516,9 +671,17 @@ struct Uniforms {
     completion: f32,
     recording_flash: f32,
     indicator_style: f32,
+    freeze_time: f32,
+    freeze_level: f32,
 }
 
-const _: () = assert!(std::mem::size_of::<Uniforms>() == 104);
+const _: () = assert!(std::mem::size_of::<Uniforms>() == 112);
+
+/// The shader's loudness curve (`voice_level`), for freezing the Wave bars.
+fn perceived_level(average: f32, peak: f32) -> f32 {
+    let raw = (average * 1.15).max(peak).clamp(0.0, 1.0);
+    ((raw - 0.02).max(0.0) / 0.98).sqrt()
+}
 
 fn recording_flash(elapsed: Duration) -> f32 {
     2.0_f32.powf(-elapsed.as_secs_f32() / RECORDING_FLASH_HALF_LIFE.as_secs_f32())
@@ -540,6 +703,8 @@ struct MetalRenderer {
     capturing: bool,
     jobs: BTreeMap<u64, JobPhase>,
     phase_started: Instant,
+    /// Render time and voice level when the bars froze (Wave, after the key is let go).
+    frozen: Option<(f32, f32)>,
     render_started: Instant,
     last_frame: Instant,
     exiting: bool,
@@ -561,26 +726,20 @@ struct MetalRenderer {
     alignment: IndicatorAlignment,
 }
 
-impl MetalRenderer {
-    fn new() -> Result<Self, String> {
-        let device = Device::system_default().ok_or("Metal is unavailable")?;
-        let layer = MetalLayer::new();
-        layer.set_device(&device);
-        layer.set_pixel_format(MTLPixelFormat::BGRA8Unorm);
-        layer.set_opaque(false);
-        layer.set_presents_with_transaction(false);
-        layer.set_display_sync_enabled(true);
-        layer.set_contents_scale(2.0);
-        layer.set_drawable_size(CGSize::new(
-            f64::from(WINDOW_WIDTH * 2.0),
-            f64::from(WINDOW_HEIGHT * 2.0),
-        ));
+/// The slow part of the indicator: Metal compiles the shader here. Built on a background
+/// thread so Hello's main thread never waits for the Metal compiler.
+struct MetalResources {
+    device: Device,
+    pipeline: RenderPipelineState,
+}
 
+impl MetalResources {
+    fn prepare() -> Result<Self, String> {
+        let device = Device::system_default().ok_or("Metal is unavailable")?;
+        // macOS compiles the shader source itself (a few milliseconds, once), so building
+        // Hello needs no separate Metal toolchain.
         let library = device
-            .new_library_with_data(include_bytes!(concat!(
-                env!("OUT_DIR"),
-                "/dictation_indicator.metallib"
-            )))
+            .new_library_with_source(INDICATOR_SHADER, &metal::CompileOptions::new())
             .map_err(|error| format!("could not load indicator shader: {error}"))?;
         let vertex = library
             .get_function("indicator_vertex", None)
@@ -599,6 +758,25 @@ impl MetalRenderer {
         let pipeline = device
             .new_render_pipeline_state(&descriptor)
             .map_err(|error| format!("could not create indicator pipeline: {error}"))?;
+        Ok(Self { device, pipeline })
+    }
+}
+
+impl MetalRenderer {
+    fn new(resources: MetalResources) -> Result<Self, String> {
+        let MetalResources { device, pipeline } = resources;
+        let layer = MetalLayer::new();
+        layer.set_device(&device);
+        layer.set_pixel_format(MTLPixelFormat::BGRA8Unorm);
+        layer.set_opaque(false);
+        layer.set_presents_with_transaction(false);
+        layer.set_display_sync_enabled(true);
+        layer.set_contents_scale(2.0);
+        layer.set_drawable_size(CGSize::new(
+            f64::from(WINDOW_WIDTH * 2.0),
+            f64::from(WINDOW_HEIGHT * 2.0),
+        ));
+
         let now = Instant::now();
         Ok(Self {
             command_queue: device.new_command_queue(),
@@ -608,6 +786,7 @@ impl MetalRenderer {
             capturing: false,
             jobs: BTreeMap::new(),
             phase_started: now,
+            frozen: None,
             render_started: now,
             last_frame: now,
             exiting: true,
@@ -705,6 +884,7 @@ impl MetalRenderer {
             DictationIndicatorEvent::Failed => {
                 self.finish_capture(now, Phase::Failed);
             }
+            DictationIndicatorEvent::HandsFree(_) => {}
         }
     }
 
@@ -870,9 +1050,16 @@ impl MetalRenderer {
         let command_buffer = self.command_queue.new_command_buffer();
         let encoder = command_buffer.new_render_command_encoder(descriptor);
         encoder.set_render_pipeline_state(&self.pipeline);
+        let time = now.duration_since(self.render_started).as_secs_f32();
+        if matches!(self.phase, Phase::Recording) {
+            self.frozen = None;
+        } else if self.frozen.is_none() {
+            self.frozen = Some((time, perceived_level(self.average.value, self.peak.value)));
+        }
+        let (freeze_time, freeze_level) = self.frozen.unwrap_or((time, 0.0));
         let uniforms = Uniforms {
             resolution: [WINDOW_WIDTH * self.scale, WINDOW_HEIGHT * self.scale],
-            time: now.duration_since(self.render_started).as_secs_f32(),
+            time,
             width: self.width.value,
             height: capsule_height(self.style),
             opacity: self.opacity.value.clamp(0.0, 1.0),
@@ -904,6 +1091,8 @@ impl MetalRenderer {
             },
             recording_flash: recording_flash_for(self.phase, elapsed),
             indicator_style: f32::from(self.style.encoded()),
+            freeze_time,
+            freeze_level,
         };
         encoder.set_fragment_bytes(
             0,
@@ -1054,11 +1243,13 @@ mod tests {
 
     #[test]
     fn rust_uniform_layout_matches_metal() {
-        assert_eq!(std::mem::size_of::<Uniforms>(), 104);
+        assert_eq!(std::mem::size_of::<Uniforms>(), 112);
         assert_eq!(std::mem::align_of::<Uniforms>(), 8);
         assert_eq!(std::mem::offset_of!(Uniforms, sphere_outline), 88);
         assert_eq!(std::mem::offset_of!(Uniforms, recording_flash), 96);
         assert_eq!(std::mem::offset_of!(Uniforms, indicator_style), 100);
+        assert_eq!(std::mem::offset_of!(Uniforms, freeze_time), 104);
+        assert_eq!(std::mem::offset_of!(Uniforms, freeze_level), 108);
     }
 
     #[test]
@@ -1077,11 +1268,75 @@ mod tests {
             .into_iter()
             .filter(|style| *style != IndicatorStyle::Classic)
         {
-            assert_eq!(transcribing_width(style), recording_width(style));
+            if style == IndicatorStyle::Wave {
+                assert!(transcribing_width(style) > recording_width(style));
+            } else {
+                assert_eq!(transcribing_width(style), recording_width(style));
+            }
             assert!(capsule_height(style) < WINDOW_HEIGHT);
             // Queued-job dots sit beside the pill and must stay inside the window.
-            assert!(recording_width(style) * 0.5 + 10.0 + 3.0 * 3.4 + 0.68 < WINDOW_WIDTH * 0.5);
+            for width in [recording_width(style), transcribing_width(style)] {
+                assert!(width * 0.5 + 10.0 + 3.0 * 3.4 + 0.68 < WINDOW_WIDTH * 0.5);
+            }
         }
+    }
+
+    #[test]
+    fn the_indicator_is_prepared_off_the_main_thread() {
+        if metal::Device::system_default().is_none() {
+            return;
+        }
+        let prepared = std::thread::spawn(MetalResources::prepare)
+            .join()
+            .expect("preparation does not panic");
+        assert!(prepared.is_ok(), "{:?}", prepared.err());
+    }
+
+    #[test]
+    fn a_recording_started_while_preparing_is_shown_when_ready() {
+        let mut pending = Vec::new();
+        keep_pending(
+            &mut pending,
+            DictationIndicatorEvent::Configure(HudTuning::default()),
+        );
+        keep_pending(
+            &mut pending,
+            DictationIndicatorEvent::Submitted { job_id: 1 },
+        );
+        keep_pending(&mut pending, DictationIndicatorEvent::Reset);
+        keep_pending(&mut pending, DictationIndicatorEvent::Started);
+        for _ in 0..1_000 {
+            keep_pending(
+                &mut pending,
+                DictationIndicatorEvent::Meter {
+                    average: 0.1,
+                    peak: 0.2,
+                },
+            );
+        }
+        let kinds: Vec<_> = pending
+            .iter()
+            .map(|event| {
+                format!("{event:?}")
+                    .split([' ', '('])
+                    .next()
+                    .unwrap()
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(kinds, ["Configure", "Reset", "Started"]);
+    }
+
+    #[test]
+    fn indicator_shader_compiles() {
+        let Some(device) = metal::Device::system_default() else {
+            return;
+        };
+        let library = device
+            .new_library_with_source(INDICATOR_SHADER, &metal::CompileOptions::new())
+            .expect("the indicator shader compiles");
+        assert!(library.get_function("indicator_vertex", None).is_ok());
+        assert!(library.get_function("indicator_fragment", None).is_ok());
     }
 
     #[test]

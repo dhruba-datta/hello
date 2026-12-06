@@ -33,6 +33,8 @@ pub struct DictionaryEntry {
     pub starred: bool,
     /// Unix milliseconds when the entry was added.
     pub added_ms: u64,
+    /// Hello added it after the owner fixed the word in a pasted dictation.
+    pub learned: bool,
 }
 
 impl DictionaryEntry {
@@ -101,6 +103,80 @@ impl Dictionary {
         });
         entries
     }
+}
+
+/// Most learned entries kept; the oldest go first.
+const MAX_LEARNED: usize = 200;
+
+/// Remembers that `heard` should be written as `phrase`. An existing entry for the phrase
+/// gains the variant; otherwise a learned entry is added. True when the file changed.
+pub fn learn(phrase: &str, heard: &str) -> Result<bool> {
+    let phrase = phrase.trim();
+    let heard = heard.trim();
+    if phrase.is_empty() || heard.is_empty() || phrase == heard {
+        return Ok(false);
+    }
+    let mut dictionary = Dictionary::load()?;
+    if let Some(entry) = dictionary
+        .entries
+        .iter_mut()
+        .find(|entry| !entry.snippet && entry.phrase == phrase)
+    {
+        if entry
+            .heard_as_list()
+            .iter()
+            .any(|variant| variant.eq_ignore_ascii_case(heard))
+        {
+            return Ok(false);
+        }
+        entry.heard_as = if entry.heard_as.trim().is_empty() {
+            heard.to_string()
+        } else {
+            format!("{}, {heard}", entry.heard_as.trim())
+        };
+    } else {
+        let mut entry = DictionaryEntry::new(phrase);
+        entry.heard_as = heard.to_string();
+        entry.learned = true;
+        dictionary.entries.push(entry);
+        let learned = dictionary
+            .entries
+            .iter()
+            .filter(|entry| entry.learned)
+            .count();
+        if learned > MAX_LEARNED
+            && let Some(oldest) = dictionary
+                .entries
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| entry.learned && !entry.starred)
+                .min_by_key(|(_, entry)| entry.added_ms)
+                .map(|(index, _)| index)
+        {
+            dictionary.entries.remove(oldest);
+        }
+    }
+    dictionary.save()?;
+    Ok(true)
+}
+
+/// Names read from the front window for the dictation in progress (opt-in).
+fn screen_names() -> &'static RwLock<Arc<Vec<String>>> {
+    static NAMES: std::sync::OnceLock<RwLock<Arc<Vec<String>>>> = std::sync::OnceLock::new();
+    NAMES.get_or_init(|| RwLock::new(Arc::new(Vec::new())))
+}
+
+pub fn set_screen_names(names: Vec<String>) {
+    *screen_names()
+        .write()
+        .unwrap_or_else(|error| error.into_inner()) = Arc::new(names);
+}
+
+fn current_screen_names() -> Arc<Vec<String>> {
+    screen_names()
+        .read()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone()
 }
 
 fn path() -> Result<std::path::PathBuf> {
@@ -217,13 +293,22 @@ fn compile(dictionary: &Dictionary) -> Compiled {
 pub fn hints_with(settings_hints: &str) -> Option<String> {
     let dictionary = current();
     let settings_hints = settings_hints.trim();
-    let combined = match (settings_hints.is_empty(), dictionary.hints.is_empty()) {
-        (true, true) => return None,
+    let mut combined = match (settings_hints.is_empty(), dictionary.hints.is_empty()) {
+        (true, true) => String::new(),
         (false, true) => settings_hints.to_string(),
         (true, false) => dictionary.hints.clone(),
         (false, false) => format!("{settings_hints}, {}", dictionary.hints),
     };
-    Some(combined)
+    for name in current_screen_names().iter() {
+        if combined.len() + name.len() + 2 > HINT_LIMIT {
+            break;
+        }
+        if !combined.is_empty() {
+            combined.push_str(", ");
+        }
+        combined.push_str(name);
+    }
+    (!combined.is_empty()).then_some(combined)
 }
 
 /// Applies the dictionary to a recognised text. Snippets only expand when `snippets` is
@@ -237,7 +322,18 @@ fn apply_with(compiled: &Compiled, text: &str, snippets: bool) -> String {
         return text.to_string();
     }
     let corrected = compiled.replacements.replace(text);
-    let corrected = fuzzy_fix(&corrected, &compiled.words);
+    let screen = current_screen_names();
+    let corrected = if screen.is_empty() {
+        fuzzy_fix(&corrected, &compiled.words)
+    } else {
+        let words: Vec<String> = compiled
+            .words
+            .iter()
+            .chain(screen.iter())
+            .cloned()
+            .collect();
+        fuzzy_fix(&corrected, &words)
+    };
     if snippets && let Some(expanded) = expand_snippets(&corrected, &compiled.snippets) {
         return expanded;
     }
@@ -312,7 +408,7 @@ fn keep_initial_capital(token: &str, word: &str) -> String {
     }
 }
 
-fn edit_distance(left: &str, right: &str) -> usize {
+pub(crate) fn edit_distance(left: &str, right: &str) -> usize {
     let left: Vec<char> = left.chars().collect();
     let right: Vec<char> = right.chars().collect();
     let mut previous: Vec<usize> = (0..=right.len()).collect();

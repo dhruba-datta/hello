@@ -1,6 +1,6 @@
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU64, Ordering};
 use std::sync::{OnceLock, RwLock};
 
 use color_eyre::eyre::{Result, eyre};
@@ -18,7 +18,7 @@ static COLOR_THEME: AtomicU8 = AtomicU8::new(0);
 // 0 = the style's natural place, 1 = top, 2 = bottom.
 static INDICATOR_POSITION: AtomicU8 = AtomicU8::new(0);
 static INDICATOR_ALIGNMENT: AtomicU8 = AtomicU8::new(1);
-static SMART_EDITING: AtomicU8 = AtomicU8::new(smart_editing_bits(SmartEditing {
+static SMART_EDITING: AtomicU16 = AtomicU16::new(smart_editing_bits(SmartEditing {
     remove_fillers: true,
     scratch_that: true,
     spoken_line_breaks: true,
@@ -26,6 +26,7 @@ static SMART_EDITING: AtomicU8 = AtomicU8::new(smart_editing_bits(SmartEditing {
     end_with_period: true,
     bangla_punctuation: true,
     bangla_digits: BanglaDigits::Keep,
+    press_enter: true,
 }));
 static DOUBLE_TAP_LOCK: AtomicBool = AtomicBool::new(true);
 static DOUBLE_TAP_ONLY: AtomicBool = AtomicBool::new(false);
@@ -403,6 +404,20 @@ impl HotkeyBinding {
         }
     }
 
+    /// ⌥M starts meeting notes, or stops and saves them.
+    pub fn meeting_notes_default() -> Self {
+        Self {
+            modifiers: HotkeyModifiers {
+                option: Some(ModifierSide::Either),
+                ..Default::default()
+            },
+            key: Some(HotkeyKey {
+                code: meeting_key_code(),
+                label: "M".into(),
+            }),
+        }
+    }
+
     pub fn paste_meeting_default() -> Self {
         Self {
             modifiers: HotkeyModifiers {
@@ -416,6 +431,12 @@ impl HotkeyBinding {
             }),
         }
     }
+}
+
+/// The key that types "m" on the current keyboard layout.
+fn meeting_key_code() -> u16 {
+    static CODE: OnceLock<u16> = OnceLock::new();
+    *CODE.get_or_init(|| crate::keyboard::key_code_for('m').unwrap_or(46))
 }
 
 fn paste_key_code() -> u16 {
@@ -548,6 +569,9 @@ pub struct RuntimeHotkeys {
     pub dictation: RuntimeHotkey,
     pub paste_last: Option<RuntimeHotkey>,
     pub paste_meeting: Option<RuntimeHotkey>,
+    pub meeting_notes: Option<RuntimeHotkey>,
+    /// ⌥1 to ⌥9 run transforms on the selected text.
+    pub transforms: bool,
 }
 
 impl Default for RuntimeHotkeys {
@@ -557,6 +581,9 @@ impl Default for RuntimeHotkeys {
             paste_last: Some(HotkeyBinding::paste_last_default().runtime()),
             paste_meeting: crate::DEVELOPER_FEATURES_ENABLED
                 .then(|| HotkeyBinding::paste_meeting_default().runtime()),
+            meeting_notes: crate::MEETINGS_ENABLED
+                .then(|| HotkeyBinding::meeting_notes_default().runtime()),
+            transforms: false,
         }
     }
 }
@@ -883,10 +910,20 @@ pub struct AppSettings {
     pub show_menu_bar_icon: bool,
     /// Display name for the profile card. Empty uses the macOS account name.
     pub profile_name: String,
+    /// The owner closed the tip banner on Home.
+    pub home_tip_dismissed: bool,
     pub double_tap_lock: bool,
     pub double_tap_only: bool,
     pub dictation_hotkey: HotkeyBinding,
     pub paste_last_hotkey: Option<HotkeyBinding>,
+    /// Starts meeting notes, or stops and saves them.
+    pub meeting_notes_hotkey: Option<HotkeyBinding>,
+    /// Add a word to the dictionary when the owner fixes it right after a dictation.
+    pub learn_from_edits: bool,
+    /// Use names shown in the front window as hints while dictating.
+    pub screen_names: bool,
+    /// ⌥1 to ⌥9 rewrite the selected text.
+    pub transforms: crate::transforms::TransformSettings,
     pub show_dock_icon: bool,
     pub transcription: TranscriptionSelection,
     pub transcription_recents: Vec<TranscriptionSelection>,
@@ -918,10 +955,15 @@ impl Default for AppSettings {
             smart_editing: SmartEditing::default(),
             show_menu_bar_icon: true,
             profile_name: String::new(),
+            home_tip_dismissed: false,
             double_tap_lock: true,
             double_tap_only: false,
             dictation_hotkey: HotkeyBinding::default(),
             paste_last_hotkey: Some(HotkeyBinding::paste_last_default()),
+            meeting_notes_hotkey: Some(HotkeyBinding::meeting_notes_default()),
+            learn_from_edits: true,
+            screen_names: false,
+            transforms: crate::transforms::TransformSettings::default(),
             show_dock_icon: true,
             transcription: TranscriptionSelection::default(),
             transcription_recents: Vec::new(),
@@ -1172,6 +1214,8 @@ impl AppSettings {
         INDICATOR_ALIGNMENT.store(self.indicator_alignment.encoded(), Ordering::Relaxed);
         SMART_EDITING.store(smart_editing_bits(self.smart_editing), Ordering::Relaxed);
         crate::polish::apply_settings(self.polish);
+        crate::corrections::apply_settings(self.learn_from_edits, self.screen_names);
+        crate::transforms::apply_settings(&self.transforms);
         DOUBLE_TAP_LOCK.store(self.double_tap_lock, Ordering::Relaxed);
         DOUBLE_TAP_ONLY.store(
             self.double_tap_lock && self.double_tap_only && self.dictation_hotkey.key.is_some(),
@@ -1245,6 +1289,14 @@ impl AppSettings {
             paste_last: self.paste_last_hotkey.as_ref().map(HotkeyBinding::runtime),
             paste_meeting: crate::DEVELOPER_FEATURES_ENABLED
                 .then(|| HotkeyBinding::paste_meeting_default().runtime()),
+            meeting_notes: if crate::MEETINGS_ENABLED {
+                self.meeting_notes_hotkey
+                    .as_ref()
+                    .map(HotkeyBinding::runtime)
+            } else {
+                None
+            },
+            transforms: self.transforms.enabled,
         }
     }
 }
@@ -1323,14 +1375,15 @@ pub fn recording_audio_behavior() -> RecordingAudioBehavior {
     RecordingAudioBehavior::decode(RECORDING_AUDIO_BEHAVIOR.load(Ordering::Relaxed))
 }
 
-const fn smart_editing_bits(options: SmartEditing) -> u8 {
-    (options.remove_fillers as u8)
-        | ((options.scratch_that as u8) << 1)
-        | ((options.spoken_line_breaks as u8) << 2)
-        | ((options.numbered_lists as u8) << 3)
-        | ((options.end_with_period as u8) << 4)
-        | ((options.bangla_punctuation as u8) << 5)
-        | (options.bangla_digits.encoded() << 6)
+const fn smart_editing_bits(options: SmartEditing) -> u16 {
+    (options.remove_fillers as u16)
+        | ((options.scratch_that as u16) << 1)
+        | ((options.spoken_line_breaks as u16) << 2)
+        | ((options.numbered_lists as u16) << 3)
+        | ((options.end_with_period as u16) << 4)
+        | ((options.bangla_punctuation as u16) << 5)
+        | ((options.bangla_digits.encoded() as u16) << 6)
+        | ((options.press_enter as u16) << 8)
 }
 
 pub fn smart_editing() -> SmartEditing {
@@ -1342,7 +1395,8 @@ pub fn smart_editing() -> SmartEditing {
         numbered_lists: bits & 8 != 0,
         end_with_period: bits & 16 != 0,
         bangla_punctuation: bits & 32 != 0,
-        bangla_digits: BanglaDigits::decode(bits >> 6),
+        bangla_digits: BanglaDigits::decode((bits >> 6 & 0b11) as u8),
+        press_enter: bits & 0x100 != 0,
     }
 }
 
@@ -1456,8 +1510,49 @@ pub fn dictation_hotkey() -> RuntimeHotkey {
     runtime_hotkeys().dictation
 }
 
+/// While a shortcut is being recorded or tested, Hello's shortcuts do nothing.
 pub fn hotkey_capture_active() -> bool {
-    HOTKEY_CAPTURE_ACTIVE.load(Ordering::Acquire)
+    HOTKEY_CAPTURE_ACTIVE.load(Ordering::Acquire) || shortcut_test().is_some()
+}
+
+/// The shortcut Settings is testing and when the test ends.
+static SHORTCUT_TEST: std::sync::Mutex<Option<(RuntimeHotkey, std::time::Instant)>> =
+    std::sync::Mutex::new(None);
+static SHORTCUT_TEST_HEARD: AtomicBool = AtomicBool::new(false);
+/// A test ends on its own, so Hello's shortcuts can't stay switched off.
+pub const SHORTCUT_TEST_DURATION: std::time::Duration = std::time::Duration::from_secs(6);
+
+/// Listen for `binding` for a few seconds without acting on it: does it reach Hello?
+pub fn start_shortcut_test(binding: RuntimeHotkey) {
+    SHORTCUT_TEST_HEARD.store(false, Ordering::Release);
+    *SHORTCUT_TEST
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) =
+        Some((binding, std::time::Instant::now() + SHORTCUT_TEST_DURATION));
+}
+
+pub fn stop_shortcut_test() {
+    *SHORTCUT_TEST
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = None;
+}
+
+/// The shortcut under test, while its few seconds last.
+pub fn shortcut_test() -> Option<RuntimeHotkey> {
+    let test = *SHORTCUT_TEST
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    test.filter(|(_, ends)| std::time::Instant::now() < *ends)
+        .map(|(binding, _)| binding)
+}
+
+/// Whether the keys under test reached Hello.
+pub fn shortcut_test_heard() -> bool {
+    SHORTCUT_TEST_HEARD.load(Ordering::Acquire)
+}
+
+pub fn note_shortcut_test_heard() {
+    SHORTCUT_TEST_HEARD.store(true, Ordering::Release);
 }
 
 pub fn set_hotkey_capture_active(active: bool) {
@@ -1635,19 +1730,19 @@ mod tests {
         let dir = TestSettingsDir::new("mode-applications");
         fs::write(
             &dir.path,
-            br#"{"dictation_processing":{"modes":[{"name":"Code","applications":["Zed.app","Ghostty.app","Zed"]}]}}"#,
+            br#"{"dictation_processing":{"modes":[{"name":"Code","applications":["Xcode.app","Ghostty.app","Xcode"]}]}}"#,
         )
         .unwrap();
 
         let settings = AppSettings::load_from(&dir.path).unwrap();
         assert_eq!(
             settings.dictation_processing.modes[0].applications,
-            vec!["Ghostty".to_string(), "Zed".to_string()]
+            vec!["Ghostty".to_string(), "Xcode".to_string()]
         );
         let persisted: AppSettings = serde_json::from_slice(&fs::read(&dir.path).unwrap()).unwrap();
         assert_eq!(
             persisted.dictation_processing.modes[0].applications,
-            vec!["Ghostty".to_string(), "Zed".to_string()]
+            vec!["Ghostty".to_string(), "Xcode".to_string()]
         );
     }
 
@@ -1846,6 +1941,7 @@ mod tests {
             end_with_period: true,
             bangla_punctuation: false,
             bangla_digits: BanglaDigits::Latin,
+            press_enter: false,
         };
         let bits = smart_editing_bits(options);
         SMART_EDITING.store(bits, Ordering::Relaxed);
@@ -1964,7 +2060,7 @@ mod tests {
                         "transformations": ["lowercase"],
                         "post_processing": {"enabled": true, "prompt": "Rewrite.", "model": "example/model-b", "variant": null, "deadline_seconds": 30}
                     },
-                    "modes": [{"name": "Code", "applications": ["Zed"], "post_processing": {"enabled": false}}]
+                    "modes": [{"name": "Code", "applications": ["Xcode"], "post_processing": {"enabled": false}}]
                 }
             }"#,
         )
@@ -1982,7 +2078,10 @@ mod tests {
             settings.dictation_processing.default_mode.transformations,
             ["lowercase"]
         );
-        assert_eq!(settings.dictation_processing.modes[0].applications, ["Zed"]);
+        assert_eq!(
+            settings.dictation_processing.modes[0].applications,
+            ["Xcode"]
+        );
         settings.write_to(&dir.path).unwrap();
         let persisted = fs::read_to_string(&dir.path).unwrap();
         assert!(!persisted.contains("voice_action"));

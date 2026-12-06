@@ -20,6 +20,7 @@ mod commands;
 mod config;
 #[cfg(target_os = "macos")]
 mod context;
+mod corrections;
 #[cfg(all(debug_assertions, target_os = "macos"))]
 mod dashboard;
 #[cfg(target_os = "macos")]
@@ -45,6 +46,7 @@ mod events;
 mod feedback;
 #[cfg(target_os = "macos")]
 mod gguf_session;
+mod hands_free_buttons;
 #[cfg(any(target_os = "macos", test))]
 mod history;
 mod instance;
@@ -64,6 +66,7 @@ mod meeting;
 mod meeting_context;
 #[cfg(target_os = "macos")]
 mod meeting_detection;
+mod meeting_summary;
 #[cfg(target_os = "macos")]
 mod meeting_watcher;
 #[cfg(target_os = "macos")]
@@ -92,6 +95,8 @@ mod relaunch;
 #[cfg(target_os = "macos")]
 mod settings_search;
 #[cfg(target_os = "macos")]
+mod shortcut_clashes;
+#[cfg(target_os = "macos")]
 mod smart_editing;
 #[cfg(target_os = "macos")]
 mod sparkle;
@@ -116,11 +121,18 @@ mod transcription_models;
 mod transcription_preparation;
 #[cfg(target_os = "macos")]
 mod transcription_service;
+mod transforms;
 #[cfg(target_os = "macos")]
 mod typing;
 mod typing_model;
 #[cfg(target_os = "macos")]
 mod typing_overlay;
+#[cfg(target_os = "macos")]
+mod ui_watchdog;
+#[cfg(target_os = "macos")]
+mod window_key_fix;
+#[cfg(target_os = "macos")]
+mod window_zoom;
 
 #[cfg(target_os = "macos")]
 use std::fs;
@@ -332,11 +344,16 @@ enum AppPreviewTarget {
     General,
     Appearance,
     Sounds,
+    Home,
+    #[value(alias = "insights")]
     Profile,
+    Account,
     #[value(alias = "replacements")]
     Modes,
     Commands,
     Dictionary,
+    Snippets,
+    Transforms,
     Typing,
     Meetings,
     Activity,
@@ -462,10 +479,14 @@ fn main() -> Result<()> {
                 AppPreviewTarget::General => developer_control::DeveloperPane::General,
                 AppPreviewTarget::Appearance => developer_control::DeveloperPane::Appearance,
                 AppPreviewTarget::Sounds => developer_control::DeveloperPane::Sounds,
+                AppPreviewTarget::Home => developer_control::DeveloperPane::Home,
                 AppPreviewTarget::Profile => developer_control::DeveloperPane::Profile,
+                AppPreviewTarget::Account => developer_control::DeveloperPane::Account,
                 AppPreviewTarget::Modes => developer_control::DeveloperPane::Modes,
                 AppPreviewTarget::Commands => developer_control::DeveloperPane::Commands,
                 AppPreviewTarget::Dictionary => developer_control::DeveloperPane::Dictionary,
+                AppPreviewTarget::Snippets => developer_control::DeveloperPane::Snippets,
+                AppPreviewTarget::Transforms => developer_control::DeveloperPane::Transforms,
                 AppPreviewTarget::Typing => developer_control::DeveloperPane::Typing,
                 AppPreviewTarget::Meetings => developer_control::DeveloperPane::Meetings,
                 AppPreviewTarget::Activity => developer_control::DeveloperPane::Activity,

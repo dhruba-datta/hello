@@ -74,6 +74,101 @@ unsafe extern "C" {
     fn CFArrayGetCount(array: CfTypeRef) -> isize;
     fn CFArrayGetValueAtIndex(array: CfTypeRef, index: isize) -> CfTypeRef;
     fn CFHash(value: CfTypeRef) -> usize;
+    fn CFNumberGetTypeID() -> usize;
+    fn CFNumberGetValue(number: CfTypeRef, number_type: isize, value: *mut c_void) -> bool;
+}
+
+/// `kCFNumberSInt64Type`.
+const CF_NUMBER_SINT64: isize = 4;
+
+/// A key shortcut shown in an app's menus.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MenuShortcut {
+    /// Where it is, for example "Edit › Paste and Match Style".
+    pub path: String,
+    /// The character the menu shows, when it has one.
+    pub character: Option<String>,
+    /// The key code, when the menu gives one.
+    pub key_code: Option<u16>,
+    /// `kAXMenuItemModifier…` bits: 1 Shift, 2 Option, 4 Control, 8 no Command.
+    pub modifiers: u8,
+}
+
+/// Every key shortcut in an app's menu bar, the Apple menu left out. Read only; nothing
+/// is changed. Gives up after `budget` so a busy app can't hold Hello up.
+pub fn menu_shortcuts(pid: i32, budget: std::time::Duration) -> Vec<MenuShortcut> {
+    let started = std::time::Instant::now();
+    let Ok(application) = bounded_element(
+        unsafe { AXUIElementCreateApplication(pid) },
+        "could not inspect the application",
+        "could not bound communication with the application",
+    ) else {
+        return Vec::new();
+    };
+    let Ok(menu_bar) = copy_attribute(&application, c"AXMenuBar", "no menu bar") else {
+        return Vec::new();
+    };
+    let mut shortcuts = Vec::new();
+    for top in children(&menu_bar).into_iter().skip(1) {
+        let title = optional_string(&top, c"AXTitle").unwrap_or_default();
+        for menu in children(&top) {
+            collect_menu_shortcuts(&menu, &title, 0, started, budget, &mut shortcuts);
+        }
+        if started.elapsed() > budget {
+            break;
+        }
+    }
+    shortcuts
+}
+
+fn collect_menu_shortcuts(
+    menu: &CfObject,
+    path: &str,
+    depth: usize,
+    started: std::time::Instant,
+    budget: std::time::Duration,
+    shortcuts: &mut Vec<MenuShortcut>,
+) {
+    const MAX_DEPTH: usize = 3;
+    const MAX_ITEMS: usize = 4_000;
+    for item in children(menu) {
+        if started.elapsed() > budget || shortcuts.len() >= MAX_ITEMS {
+            return;
+        }
+        let title = optional_string(&item, c"AXTitle").unwrap_or_default();
+        let item_path = if title.is_empty() {
+            path.to_string()
+        } else {
+            format!("{path} \u{203a} {title}")
+        };
+        let character = optional_string(&item, c"AXMenuItemCmdChar").filter(|c| !c.is_empty());
+        let key_code = optional_number(&item, c"AXMenuItemCmdVirtualKey")
+            .and_then(|code| u16::try_from(code).ok());
+        if character.is_some() || key_code.is_some() {
+            let modifiers = optional_number(&item, c"AXMenuItemCmdModifiers").unwrap_or(0);
+            shortcuts.push(MenuShortcut {
+                path: item_path.clone(),
+                character,
+                key_code,
+                modifiers: (modifiers & 0x0f) as u8,
+            });
+        }
+        if depth < MAX_DEPTH {
+            for submenu in children(&item) {
+                collect_menu_shortcuts(&submenu, &item_path, depth + 1, started, budget, shortcuts);
+            }
+        }
+    }
+}
+
+fn optional_number(element: &CfObject, attribute: &std::ffi::CStr) -> Option<i64> {
+    let value = copy_attribute(element, attribute, "missing").ok()?;
+    if unsafe { CFGetTypeID(value.0) } != unsafe { CFNumberGetTypeID() } {
+        return None;
+    }
+    let mut number = 0_i64;
+    unsafe { CFNumberGetValue(value.0, CF_NUMBER_SINT64, (&raw mut number).cast()) }
+        .then_some(number)
 }
 
 /// The focused text field as Hello Type sees it: who owns it, the text before the caret,
@@ -101,6 +196,26 @@ pub fn focused_text(limit: usize) -> Option<FocusedText> {
 /// start. `None` when the app doesn't expose its text (secure fields, some web views).
 pub fn text_before_caret(limit: usize) -> Option<String> {
     capture_text_before_caret(limit).ok()
+}
+
+/// The whole text of the focused field and which field it is.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FieldText {
+    pub pid: i32,
+    pub element: usize,
+    pub text: String,
+}
+
+/// All the text in the focused field, when it holds at most `limit` characters (UTF-16
+/// units). `None` for password fields, fields that hide their text and long documents.
+pub fn focused_value(limit: usize) -> Option<FieldText> {
+    capture_focused_value(limit).ok()
+}
+
+/// The text selected in the focused field, when the app shares it. Never read from a
+/// password field.
+pub fn selected_text() -> Option<String> {
+    capture_selected_text().ok()
 }
 
 pub fn focused_window_title(pid: i32) -> Option<String> {
@@ -177,6 +292,68 @@ pub fn window_labels(pid: i32) -> Vec<WindowLabels> {
             WindowLabels { title, controls }
         })
         .collect()
+}
+
+/// The text shown in the application's front window (titles, labels, static text and
+/// web text), read to a bounded depth and size so a large page cannot stall the caller.
+pub fn visible_text(pid: i32) -> Vec<String> {
+    const MAX_NODES: usize = 1_500;
+    const MAX_DEPTH: usize = 24;
+    const MAX_CHARS: usize = 30_000;
+    let Ok(windows) = application_windows(pid) else {
+        return Vec::new();
+    };
+    let Some(window) = windows.into_iter().next() else {
+        return Vec::new();
+    };
+    let mut texts = Vec::new();
+    let mut total = 0;
+    if let Some(title) = optional_string(&window, c"AXTitle").filter(|title| !title.is_empty()) {
+        total += title.len();
+        texts.push(title);
+    }
+    let mut queue: std::collections::VecDeque<(CfObject, usize)> = children(&window)
+        .into_iter()
+        .map(|child| (child, 1))
+        .collect();
+    let mut visited = 0;
+    while let Some((element, depth)) = queue.pop_front() {
+        visited += 1;
+        if visited > MAX_NODES || total > MAX_CHARS {
+            break;
+        }
+        let role = optional_string(&element, c"AXRole").unwrap_or_default();
+        if matches!(
+            role.as_str(),
+            "AXSecureTextField" | "AXTextField" | "AXTextArea"
+        ) {
+            continue;
+        }
+        let attributes: &[&std::ffi::CStr] = match role.as_str() {
+            "AXStaticText" => &[c"AXValue"],
+            "AXHeading" | "AXLink" | "AXButton" | "AXCell" | "AXRow" => {
+                &[c"AXTitle", c"AXDescription"]
+            }
+            _ => &[],
+        };
+        for attribute in attributes {
+            if let Some(text) = optional_string(&element, attribute)
+                && !text.is_empty()
+                && text.len() <= 400
+            {
+                total += text.len();
+                texts.push(text);
+            }
+        }
+        if depth < MAX_DEPTH {
+            queue.extend(
+                children(&element)
+                    .into_iter()
+                    .map(|child| (child, depth + 1)),
+            );
+        }
+    }
+    texts
 }
 
 fn application_windows(pid: i32) -> Result<Vec<CfObject>> {
@@ -428,6 +605,71 @@ fn capture_focused_text(limit: usize) -> Result<FocusedText> {
         text_before_caret,
         secure,
         caret,
+    })
+}
+
+fn capture_selected_text() -> Result<String> {
+    // SAFETY: The create/copy APIs return retained Core Foundation objects.
+    let system = bounded_element(
+        unsafe { AXUIElementCreateSystemWide() },
+        "could not inspect the focused application",
+        "could not bound communication with the focused application",
+    )?;
+    let focused = copy_attribute(
+        &system,
+        c"AXFocusedUIElement",
+        "no element has keyboard focus",
+    )?;
+    if unsafe { AXUIElementSetMessagingTimeout(focused.0, 0.25) } != 0 {
+        return Err(eyre!(
+            "could not bound communication with the focused element"
+        ));
+    }
+    let role = optional_string(&focused, c"AXRole").unwrap_or_default();
+    let subrole = optional_string(&focused, c"AXSubrole").unwrap_or_default();
+    if role == "AXSecureTextField" || subrole == "AXSecureTextField" {
+        return Err(eyre!("the focused field is a password field"));
+    }
+    let value = copy_attribute(&focused, c"AXSelectedText", "nothing is selected")?;
+    cf_string(value.0)
+}
+
+fn capture_focused_value(limit: usize) -> Result<FieldText> {
+    // SAFETY: The create/copy APIs return retained Core Foundation objects.
+    let system = bounded_element(
+        unsafe { AXUIElementCreateSystemWide() },
+        "could not inspect the focused application",
+        "could not bound communication with the focused application",
+    )?;
+    let focused = copy_attribute(
+        &system,
+        c"AXFocusedUIElement",
+        "no element has keyboard focus",
+    )?;
+    if unsafe { AXUIElementSetMessagingTimeout(focused.0, 0.25) } != 0 {
+        return Err(eyre!(
+            "could not bound communication with the focused element"
+        ));
+    }
+    let role = optional_string(&focused, c"AXRole").unwrap_or_default();
+    let subrole = optional_string(&focused, c"AXSubrole").unwrap_or_default();
+    if role == "AXSecureTextField" || subrole == "AXSecureTextField" {
+        return Err(eyre!("the focused field is a password field"));
+    }
+    let mut pid = 0;
+    unsafe { AXUIElementGetPid(focused.0, &mut pid) };
+    let element = unsafe { CFHash(focused.0) };
+    let value = copy_attribute(&focused, c"AXValue", "the focused element has no value")?;
+    if unsafe { CFGetTypeID(value.0) } != unsafe { CFStringGetTypeID() } {
+        return Err(eyre!("the focused element's value is not text"));
+    }
+    if unsafe { CFStringGetLength(value.0.cast()) } as usize > limit {
+        return Err(eyre!("the focused field holds too much text"));
+    }
+    Ok(FieldText {
+        pid,
+        element,
+        text: cf_string(value.0)?,
     })
 }
 

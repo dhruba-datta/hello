@@ -3,8 +3,8 @@
 //! keeps only the corrected version when the speaker corrects themselves, and fixes
 //! punctuation. It runs on the Mac in a helper process (`hello-polish`, the llama.cpp
 //! server bundled next to Hello's binary) listening on 127.0.0.1. The helper starts when a
-//! dictation starts and stops after ten idle minutes, so the memory it needs is only taken
-//! while dictating.
+//! dictation starts and stops after ten idle minutes (or an hour, or never, as the owner
+//! chooses), so the memory it needs is only taken while dictating.
 //!
 //! Whenever the model is missing, slow, or returns something that doesn't look like a
 //! clean-up of the same words, Hello pastes the text as it was.
@@ -36,8 +36,6 @@ const SERVER_FILE: &str = "hello-polish";
 
 /// Dictations shorter than this are left alone; there is nothing to tidy.
 const MIN_WORDS: usize = 3;
-/// Stop the helper after this long without a dictation.
-const IDLE_SHUTDOWN: Duration = Duration::from_secs(10 * 60);
 /// How long the helper may take to load the model.
 const START_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -143,6 +141,55 @@ impl PolishStyle {
     }
 }
 
+/// How long the model stays loaded after the last dictation. Loading it again takes about
+/// two seconds, which the next dictation waits for if it is short.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PolishKeepReady {
+    #[default]
+    TenMinutes,
+    OneHour,
+    /// Loaded whenever AI polish is on, from the moment Hello starts.
+    Always,
+}
+
+impl PolishKeepReady {
+    pub const ALL: [Self; 3] = [Self::TenMinutes, Self::OneHour, Self::Always];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::TenMinutes => "10 minutes",
+            Self::OneHour => "1 hour",
+            Self::Always => "Always",
+        }
+    }
+
+    /// How long the helper may sit unused before it stops; `None` keeps it running.
+    fn idle_limit(self) -> Option<Duration> {
+        match self {
+            Self::TenMinutes => Some(Duration::from_secs(10 * 60)),
+            Self::OneHour => Some(Duration::from_secs(60 * 60)),
+            Self::Always => None,
+        }
+    }
+
+    fn encoded(self) -> u8 {
+        match self {
+            Self::TenMinutes => 0,
+            Self::OneHour => 1,
+            Self::Always => 2,
+        }
+    }
+
+    fn decoded(bits: u8) -> Self {
+        match bits {
+            1 => Self::OneHour,
+            2 => Self::Always,
+            _ => Self::TenMinutes,
+        }
+    }
+}
+
 const TONE_NATURAL: &str = "natural, as the speaker talks";
 const TONE_CASUAL: &str = "casual and friendly, like a chat message";
 const TONE_FORMAL: &str = "polite and well written, like an email";
@@ -156,13 +203,69 @@ pub struct PolishSettings {
     pub enabled: bool,
     pub length: PolishLength,
     pub style: PolishStyle,
+    pub keep_ready: PolishKeepReady,
+    /// With the Automatic style: the style for each kind of app.
+    pub kinds: KindStyles,
 }
 
-/// Bit 0: enabled. Bits 1–2: length. Bits 3–5: style.
+/// The style Automatic uses in each kind of app. AI assistants and code editors always get
+/// the direct "AI prompt" style.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct KindStyles {
+    pub chat: PolishStyle,
+    pub email: PolishStyle,
+    pub other: PolishStyle,
+}
+
+impl Default for KindStyles {
+    fn default() -> Self {
+        Self {
+            chat: PolishStyle::Casual,
+            email: PolishStyle::Formal,
+            other: PolishStyle::Natural,
+        }
+    }
+}
+
+impl KindStyles {
+    /// The styles a kind of app can use.
+    pub const CHOICES: [PolishStyle; 3] = [
+        PolishStyle::Casual,
+        PolishStyle::Natural,
+        PolishStyle::Formal,
+    ];
+
+    fn encoded(self) -> u16 {
+        let index = |style: PolishStyle| {
+            Self::CHOICES
+                .iter()
+                .position(|choice| *choice == style)
+                .unwrap_or(1) as u16
+        };
+        index(self.chat) | index(self.email) << 2 | index(self.other) << 4
+    }
+
+    fn decoded(bits: u16) -> Self {
+        let style = |bits: u16| Self::CHOICES[(bits as usize & 0b11).min(2)];
+        Self {
+            chat: style(bits),
+            email: style(bits >> 2),
+            other: style(bits >> 4),
+        }
+    }
+}
+
+static KIND_STYLES: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0b01_10_00);
+
+/// Bit 0: enabled. Bits 1–2: length. Bits 3–5: style. Bits 6–7: keep ready.
 static SETTINGS: AtomicU8 = AtomicU8::new(0);
 
 fn settings_bits(settings: PolishSettings) -> u8 {
-    u8::from(settings.enabled) | settings.length.encoded() << 1 | settings.style.encoded() << 3
+    u8::from(settings.enabled)
+        | settings.length.encoded() << 1
+        | settings.style.encoded() << 3
+        | settings.keep_ready.encoded() << 6
 }
 /// Whether the model file is downloaded and verified, refreshed when settings change and
 /// after a download, so the dictation path never touches the disk to find out.
@@ -170,9 +273,12 @@ static MODEL_READY: AtomicBool = AtomicBool::new(false);
 
 pub fn apply_settings(settings: PolishSettings) {
     SETTINGS.store(settings_bits(settings), Ordering::Relaxed);
+    KIND_STYLES.store(settings.kinds.encoded(), Ordering::Relaxed);
     refresh_model_state();
     if !settings.enabled {
         stop_server();
+    } else if settings.keep_ready == PolishKeepReady::Always {
+        prewarm();
     }
 }
 
@@ -182,6 +288,8 @@ pub fn settings() -> PolishSettings {
         enabled: bits & 1 != 0,
         length: PolishLength::decoded(bits >> 1 & 0b11),
         style: PolishStyle::decoded(bits >> 3 & 0b111),
+        keep_ready: PolishKeepReady::decoded(bits >> 6 & 0b11),
+        kinds: KindStyles::decoded(KIND_STYLES.load(Ordering::Relaxed)),
     }
 }
 
@@ -199,14 +307,79 @@ pub fn refresh_model_state() {
     MODEL_READY.store(check_model_receipt(), Ordering::Relaxed);
 }
 
-fn ready() -> bool {
+pub fn ready() -> bool {
     settings().enabled && model_installed() && runtime_available()
 }
 
 /// Whether `text` will be polished, so the caller can show that it is processing.
 pub fn wanted(text: &str) -> bool {
     let words = text.split_whitespace().count();
-    ready() && words >= MIN_WORDS && words <= settings().length.max_words()
+    ready() && words >= MIN_WORDS && words <= settings().length.max_words() && !already_clean(text)
+}
+
+/// Short English dictations that already read as finished text skip AI polish and paste
+/// at once. On the owner's history (17 such dictations) polish changed no words in any of
+/// them and took 0.7 s each; two gained only a comma or a capital.
+const CLEAN_MAX_WORDS: usize = 12;
+
+/// Words that mean the speaker talked loosely, corrected themselves or dictated
+/// punctuation: polish has something to do.
+const LOOSE_WORDS: &[&str] = &[
+    "um",
+    "uh",
+    "erm",
+    "uhm",
+    "hmm",
+    "ah",
+    "like",
+    "basically",
+    "actually",
+    "literally",
+    "so",
+    "okay",
+    "ok",
+    "well",
+    "you",
+    "mean",
+    "sorry",
+    "wait",
+    "no",
+    "scratch",
+    "rather",
+    "gonna",
+    "wanna",
+    "gotta",
+    "kinda",
+    "comma",
+    "period",
+    "dot",
+    "question",
+    "mark",
+    "new",
+    "line",
+    "paragraph",
+];
+
+fn already_clean(text: &str) -> bool {
+    let text = text.trim();
+    if !text.is_ascii() {
+        return false;
+    }
+    let words: Vec<String> = text
+        .split(|c: char| !(c.is_alphanumeric() || c == '\''))
+        .filter(|word| !word.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    if words.len() < MIN_WORDS || words.len() > CLEAN_MAX_WORDS {
+        return false;
+    }
+    let loose = words
+        .iter()
+        .any(|word| LOOSE_WORDS.contains(&word.as_str()));
+    let repeated = words.windows(2).any(|pair| pair[0] == pair[1]);
+    let starts_well = text.chars().next().is_some_and(|c| c.is_uppercase());
+    let ends_well = text.ends_with(['.', '?', '!']);
+    !loose && !repeated && starts_well && ends_well
 }
 
 /// What AI polish did to one dictation.
@@ -258,6 +431,97 @@ pub fn polish(text: &str, context: &ContextSnapshot) -> Option<Polished> {
     })
 }
 
+/// Polish a past dictation again, at any length, for History's "Polish again". Waits for
+/// the model to load if it isn't running. The error is a sentence for the owner.
+pub fn repolish(text: &str, context: &ContextSnapshot) -> Result<String, String> {
+    if !ready() {
+        return Err("Turn on AI polish and download its model first.".into());
+    }
+    let words = text.split_whitespace().count();
+    if words < MIN_WORDS {
+        return Err("This dictation is too short to polish.".into());
+    }
+    let started = Instant::now();
+    let deadline = started + START_TIMEOUT + time_allowed(words);
+    let tone = settings().style.tone().unwrap_or_else(|| tone(context));
+    let port = wait_until_ready(deadline).ok_or("The AI model didn't load in time.")?;
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    let reply = request(port, text, tone, remaining).map_err(|error| {
+        stop_server();
+        format!("The AI model failed: {error}")
+    })?;
+    let polished = accept(text, &reply).map_err(|reason| format!("Not used: {reason}."))?;
+    tracing::info!(
+        words,
+        latency_ms = started.elapsed().as_millis() as u64,
+        "AI polish applied again from History"
+    );
+    Ok(polished)
+}
+
+/// Run the local model on a task other than polishing a dictation (a meeting summary, a
+/// question, a transform). Waits for the model to load. The error is a sentence for the
+/// owner.
+pub fn complete(
+    system: &str,
+    user: &str,
+    max_tokens: usize,
+    timeout: Duration,
+) -> Result<String, String> {
+    if !ready() {
+        return Err(
+            "Turn on AI polish in Settings → Dictation and download its model first.".into(),
+        );
+    }
+    let deadline = Instant::now() + START_TIMEOUT + timeout;
+    let port = wait_until_ready(deadline).ok_or("The AI model didn't load in time.")?;
+    let body = serde_json::json!({
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ],
+        "temperature": 0.2,
+        "max_tokens": max_tokens,
+        "chat_template_kwargs": {"enable_thinking": false},
+    });
+    let body = serde_json::to_vec(&body).map_err(|error| error.to_string())?;
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    let (status, response) =
+        http(port, "POST", "/v1/chat/completions", &body, remaining).map_err(|error| {
+            stop_server();
+            format!("The AI model failed: {error}")
+        })?;
+    if status == 400 {
+        return Err("This was too long for the AI model.".into());
+    }
+    if status != 200 {
+        return Err(format!("The AI model answered with status {status}."));
+    }
+    let reply: Reply = serde_json::from_slice(&response)
+        .map_err(|error| format!("The AI model's answer was unreadable: {error}"))?;
+    let choice = reply
+        .choices
+        .into_iter()
+        .next()
+        .ok_or("The AI model returned no text.")?;
+    if let Some(server) = lock_state().server.as_mut() {
+        server.last_used = Instant::now();
+    }
+    let text = clean_reply(&choice.message.content);
+    if text.is_empty() {
+        return Err("The AI model returned no text.".into());
+    }
+    Ok(text)
+}
+
+/// Roughly how many model tokens `text` takes: English runs about four characters a token,
+/// Bangla closer to one and a half.
+pub fn estimated_tokens(text: &str) -> usize {
+    let bangla = bangla_chars(text);
+    let other = text.chars().count().saturating_sub(bangla);
+    other / 4 + bangla * 2 / 3 + 1
+}
+
 /// Load the model in the background so it is ready when the dictation ends.
 pub fn prewarm() {
     if !ready() {
@@ -284,11 +548,44 @@ pub fn prewarm() {
                     load_ms = started.elapsed().as_millis() as u64,
                     "AI polish model loaded"
                 );
+                let port = server.port;
                 state.server = Some(server);
+                drop(state);
+                let context = ContextSnapshot::capture().unwrap_or_default();
+                warm_up(port, tone(&context));
             }
             Err(error) => tracing::warn!(%error, "AI polish model could not start"),
         }
     });
+}
+
+/// Has the model read the instructions and examples once, for the app in front (usually
+/// the one being dictated into), while the owner is still speaking. The helper keeps what
+/// it read, so the first real dictation after a load skips that work (measured: 2.1 s
+/// for the first short dictation after a load, 0.8 s once warm).
+fn warm_up(port: u16, tone: &str) {
+    let started = Instant::now();
+    let mut body = request_body("Hello.", tone);
+    body["max_tokens"] = serde_json::json!(1);
+    let result = serde_json::to_vec(&body)
+        .map_err(color_eyre::Report::from)
+        .and_then(|body| {
+            http(
+                port,
+                "POST",
+                "/v1/chat/completions",
+                &body,
+                Duration::from_secs(20),
+            )
+        });
+    match result {
+        Ok((200, _)) => tracing::info!(
+            warm_ms = started.elapsed().as_millis() as u64,
+            "AI polish model warmed up"
+        ),
+        Ok((status, _)) => tracing::warn!(status, "AI polish warm-up was refused"),
+        Err(error) => tracing::warn!(%error, "AI polish warm-up failed"),
+    }
 }
 
 /// Stop the helper and give its memory back.
@@ -378,16 +675,19 @@ fn tone(context: &ContextSnapshot) -> &'static str {
         "signal",
         "teams",
     ]) {
-        TONE_CASUAL
+        settings().kinds.chat.tone().unwrap_or(TONE_CASUAL)
     } else if any(&["mail", "outlook", "spark", "mimestream", "airmail"])
         || host.contains("mail.google.com")
         || host.contains("outlook.")
     {
-        TONE_FORMAL
+        settings().kinds.email.tone().unwrap_or(TONE_FORMAL)
     } else if any(&["notes", "obsidian", "notion", "bear"]) {
-        TONE_NOTES
+        match settings().kinds.other {
+            PolishStyle::Natural => TONE_NOTES,
+            other => other.tone().unwrap_or(TONE_NOTES),
+        }
     } else {
-        TONE_NATURAL
+        settings().kinds.other.tone().unwrap_or(TONE_NATURAL)
     }
 }
 
@@ -637,10 +937,10 @@ fn start_idle_watch() {
         thread::spawn(|| {
             loop {
                 thread::sleep(Duration::from_secs(30));
-                let idle = lock_state()
-                    .server
-                    .as_ref()
-                    .is_some_and(|server| server.last_used.elapsed() >= IDLE_SHUTDOWN);
+                let limit = settings().keep_ready.idle_limit();
+                let idle = lock_state().server.as_ref().is_some_and(|server| {
+                    limit.is_some_and(|limit| server.last_used.elapsed() >= limit)
+                });
                 if idle || !settings().enabled {
                     stop_server();
                 }
@@ -841,6 +1141,24 @@ pub fn download_model(canceled: &AtomicBool, progress: &AtomicU64) -> Result<()>
 mod tests {
     use super::*;
 
+    #[test]
+    fn short_finished_english_skips_polish() {
+        assert!(already_clean("How is everything going?"));
+        assert!(already_clean("Send the deck to Rina before Friday."));
+        // Loose speech, corrections, repeats, no capital or no full stop: polish runs.
+        assert!(!already_clean("Um send the deck to Rina."));
+        assert!(!already_clean("Send it Friday, no wait, Monday."));
+        assert!(!already_clean("Send the the deck to Rina."));
+        assert!(!already_clean("send the deck to Rina."));
+        assert!(!already_clean("Send the deck to Rina"));
+        assert!(!already_clean("Hi there."));
+        assert!(!already_clean(
+            "Send the deck to Rina before Friday and copy Tawhid on the thread too please."
+        ));
+        // Bangla is always polished: the model also tidies its script.
+        assert!(!already_clean("আমি কাল আসবো।"));
+    }
+
     fn context(application: &str) -> ContextSnapshot {
         ContextSnapshot {
             application: Some(application.into()),
@@ -918,17 +1236,35 @@ mod tests {
     }
 
     #[test]
+    fn styles_for_each_kind_of_app_round_trip() {
+        for chat in KindStyles::CHOICES {
+            for email in KindStyles::CHOICES {
+                for other in KindStyles::CHOICES {
+                    let kinds = KindStyles { chat, email, other };
+                    assert_eq!(KindStyles::decoded(kinds.encoded()), kinds);
+                }
+            }
+        }
+        assert_eq!(KindStyles::decoded(0b01_10_00), KindStyles::default());
+    }
+
+    #[test]
     fn settings_round_trip_and_length_limits() {
         let before = settings();
         for length in PolishLength::ALL {
             for style in PolishStyle::ALL {
-                let wanted = PolishSettings {
-                    enabled: true,
-                    length,
-                    style,
-                };
-                SETTINGS.store(settings_bits(wanted), Ordering::Relaxed);
-                assert_eq!(settings(), wanted);
+                for keep_ready in PolishKeepReady::ALL {
+                    let wanted = PolishSettings {
+                        enabled: true,
+                        length,
+                        style,
+                        keep_ready,
+                        kinds: KindStyles::default(),
+                    };
+                    SETTINGS.store(settings_bits(wanted), Ordering::Relaxed);
+                    KIND_STYLES.store(wanted.kinds.encoded(), Ordering::Relaxed);
+                    assert_eq!(settings(), wanted);
+                }
             }
         }
         SETTINGS.store(settings_bits(before), Ordering::Relaxed);
@@ -937,6 +1273,12 @@ mod tests {
         assert_eq!(PolishLength::Short.max_words(), 60);
         let old: PolishSettings = serde_json::from_str("{}").unwrap();
         assert!(!old.enabled);
+        assert_eq!(old.keep_ready, PolishKeepReady::TenMinutes);
+        assert_eq!(PolishKeepReady::Always.idle_limit(), None);
+        assert_eq!(
+            PolishKeepReady::OneHour.idle_limit(),
+            Some(Duration::from_secs(3600))
+        );
     }
 
     #[test]
@@ -965,6 +1307,30 @@ mod tests {
         assert_eq!(body["chat_template_kwargs"]["enable_thinking"], false);
     }
 
+    /// Times the first dictation after a load, without and with the warm-up. Needs the
+    /// model and HELLO_POLISH_SERVER like the test below.
+    #[test]
+    #[ignore]
+    fn warm_up_speeds_up_the_first_dictation() {
+        let text = "so um can you send the report to rina by friday and also cc me";
+        for warm in [false, true] {
+            let server = start_server().expect("helper starts");
+            if warm {
+                let started = Instant::now();
+                warm_up(server.port, TONE_NATURAL);
+                eprintln!("warm-up took {} ms", started.elapsed().as_millis());
+            }
+            let started = Instant::now();
+            let polished = request(server.port, text, TONE_NATURAL, Duration::from_secs(30))
+                .expect("the model answers");
+            eprintln!(
+                "warm={warm}: first dictation {} ms: {polished}",
+                started.elapsed().as_millis()
+            );
+            server.stop();
+        }
+    }
+
     /// Runs the real model through the helper. Needs the model in the models folder and
     /// HELLO_POLISH_SERVER pointing at a llama.cpp server binary.
     #[test]
@@ -978,6 +1344,8 @@ mod tests {
             enabled: true,
             length: PolishLength::Any,
             style: PolishStyle::Automatic,
+            keep_ready: PolishKeepReady::TenMinutes,
+            kinds: KindStyles::default(),
         });
         // As when a dictation starts: load the model, then measure warm polishing.
         let loading = Instant::now();

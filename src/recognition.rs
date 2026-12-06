@@ -94,6 +94,10 @@ enum FinishResult {
 #[derive(Debug)]
 pub enum RecognitionControl {
     PasteLast,
+    /// The Finish (✓) button beside the indicator: stop a hands-free dictation and paste.
+    FinishHandsFree,
+    /// The Cancel (✕) button beside the indicator: throw a hands-free dictation away.
+    CancelHandsFree,
     RetryCommands,
     StartDictation {
         source: String,
@@ -326,6 +330,7 @@ pub fn listen(
         tracing::info!(device = %input.device_name(), "dictation listener started");
     }
 
+    let mut hands_free_shown = false;
     while !shutdown.load(Ordering::Relaxed) {
         if let Some(controls) = &controls {
             while let Ok(control) = controls.try_recv() {
@@ -354,6 +359,29 @@ pub fn listen(
                         )?;
                     }
                     RecognitionControl::PasteLast => {}
+                    RecognitionControl::FinishHandsFree | RecognitionControl::CancelHandsFree => {
+                        let finish = matches!(control, RecognitionControl::FinishHandsFree);
+                        if voice.is_none()
+                            && programmatic.is_none()
+                            && let Some(action) = hotkeys.end_lock(finish)
+                        {
+                            let accepted = handle_hotkey_action(
+                                action,
+                                CaptureInstant::now(),
+                                &mut recognizer,
+                                &input,
+                                &dictation_worker,
+                                mode,
+                                &context,
+                                &input.device_name(),
+                                &mut events,
+                                indicator.as_ref(),
+                            )?;
+                            if !accepted {
+                                hotkeys.suspend();
+                            }
+                        }
+                    }
                     RecognitionControl::StartDictation {
                         source,
                         owner_token,
@@ -755,7 +783,36 @@ pub fn listen(
                 }
                 continue;
             }
-            if let Some(action) = hotkeys.process(input_event, capture_at) {
+            if let Some((action, ends_recording)) =
+                hotkeys.process_shortcut(input_event, capture_at)
+            {
+                // Another shortcut can share the dictation key's modifier (⌥V to paste the
+                // last dictation while ⌥ dictates, or ⌥M, ⌥1). The recording that began when
+                // the modifier went down is not a dictation: end it, hide the indicator, then
+                // do what the shortcut asks. Otherwise the microphone stays on.
+                if ends_recording && voice.is_none() {
+                    tracing::info!(
+                        ?action,
+                        "another shortcut ended the recording its key started"
+                    );
+                    end_capture(
+                        CaptureEnd::Discarded,
+                        &input,
+                        &mut recognizer,
+                        mode,
+                        &input.device_name(),
+                        &mut events,
+                        indicator.as_ref(),
+                    )?;
+                }
+                if matches!(action, HotkeyAction::ToggleMeeting) {
+                    toggle_meeting_notes(meeting_requests.as_ref());
+                    continue;
+                }
+                if let HotkeyAction::Transform(slot) = action {
+                    crate::transforms::run(slot as usize);
+                    continue;
+                }
                 if matches!(action, HotkeyAction::PasteLast | HotkeyAction::PasteMeeting) {
                     voice = None;
                 }
@@ -785,6 +842,14 @@ pub fn listen(
         {
             hotkeys.recover_stale_keys();
         }
+        // Finish and Cancel buttons beside the indicator while locked hands-free.
+        let hands_free = hotkeys.is_locked() && voice.is_none() && programmatic.is_none();
+        if hands_free != hands_free_shown {
+            hands_free_shown = hands_free;
+            if let Some(indicator) = &indicator {
+                indicator.send(DictationIndicatorEvent::HandsFree(hands_free));
+            }
+        }
         if hotkeys.is_recording()
             && input.become_intentional(capture_boundary(
                 &input,
@@ -792,6 +857,7 @@ pub fn listen(
             ))?
         {
             feedback::play(Tone::DictationStart);
+            crate::corrections::refresh_screen_names();
         }
 
         let mut received_worker_event = false;
@@ -861,6 +927,7 @@ pub fn listen(
                 DictationAudioEvent::ReadyIntentional { .. } => {
                     if input.is_recording() {
                         feedback::play(Tone::DictationStart);
+                        crate::corrections::refresh_screen_names();
                     }
                 }
                 DictationAudioEvent::OpenFailed { error, .. } => {
@@ -876,12 +943,16 @@ pub fn listen(
                     )?;
                 }
                 DictationAudioEvent::RecognitionDiscontinuity { dropped_frames } => {
-                    tracing::warn!(
-                        dropped_recognition_frames = dropped_frames,
-                        dropped_recognition_ms =
-                            dropped_frames * 1_000 / u64::from(input.sample_rate()),
-                        "command recognition fell behind; dictation capture remained continuous"
-                    );
+                    // With Voice Commands off nothing reads the recognition buffer, so it
+                    // always "falls behind"; only a running recognizer is worth a warning.
+                    if recognizer.is_some() {
+                        tracing::warn!(
+                            dropped_recognition_frames = dropped_frames,
+                            dropped_recognition_ms =
+                                dropped_frames * 1_000 / u64::from(input.sample_rate()),
+                            "command recognition fell behind; dictation capture remained continuous"
+                        );
+                    }
                     resync_recognizer(&input, recognizer.as_mut())?;
                 }
                 DictationAudioEvent::CaptureDiscontinuity {
@@ -1328,6 +1399,7 @@ fn handle_hotkey_action(
             events,
             indicator,
         ),
+        HotkeyAction::ToggleMeeting | HotkeyAction::Transform(_) => Ok(()),
         HotkeyAction::PasteLast | HotkeyAction::PasteMeeting => {
             dictation.cancel()?;
             reset_command_recognizer(dictation, recognizer)?;
@@ -1344,6 +1416,26 @@ fn handle_hotkey_action(
         }
     }?;
     Ok(true)
+}
+
+/// The meeting notes shortcut: starts notes, or stops and saves the ones being taken.
+/// While notes are starting or being saved it does nothing.
+fn toggle_meeting_notes(requests: Option<&SyncSender<MeetingRequest>>) {
+    let Some(requests) = requests else {
+        return;
+    };
+    let status = crate::meeting::list()
+        .ok()
+        .and_then(|meetings| crate::meeting::active(&meetings).map(|meeting| meeting.status));
+    let request = match status {
+        None => MeetingRequest::Start,
+        Some(crate::meeting::MeetingStatus::Recording) => MeetingRequest::Stop,
+        Some(_) => return,
+    };
+    tracing::info!(?request, "meeting notes shortcut pressed");
+    if let Err(error) = requests.try_send(request) {
+        tracing::warn!(%error, "meeting notes shortcut could not reach the Notetaker");
+    }
 }
 
 /// The instant a shortcut edge applies to. A released microphone has no

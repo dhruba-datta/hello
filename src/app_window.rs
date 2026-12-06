@@ -3708,24 +3708,7 @@ impl AppWindow {
             .flex()
             .items_center()
             .gap(px(7.0))
-            .child(
-                div()
-                    .size(px(20.0))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(6.0))
-                    .bg(linear_gradient(
-                        140.0,
-                        linear_color_stop(gpui::rgb(0xff8a3d), 0.0),
-                        linear_color_stop(gpui::rgb(0xff4f7b), 1.0),
-                    ))
-                    .text_size(px(11.5))
-                    .font_weight(FontWeight::EXTRA_BOLD)
-                    .text_color(gpui::rgb(0xffffff))
-                    .child("h"),
-            )
+            .child(img(app_mark()).size(px(20.0)).flex_none())
             .child(
                 div()
                     .text_size(px(15.0))
@@ -13465,7 +13448,20 @@ fn format_count(count: usize) -> String {
 
 /// Hello's release number, shown in the app and used for updates. Keep it equal to
 /// CFBundleShortVersionString in app/Info.plist and the version in Cargo.toml.
-pub(crate) const APP_VERSION: &str = "1.1.1";
+pub(crate) const APP_VERSION: &str = "1.1.2";
+
+/// Hello's logo for the top of the sidebar: the app icon's body without its shadow margin
+/// (`branding/make-icon.py` draws it). Decoded once and shared, so the window doesn't redo
+/// it on every frame.
+fn app_mark() -> Arc<gpui::Image> {
+    static MARK: std::sync::LazyLock<Arc<gpui::Image>> = std::sync::LazyLock::new(|| {
+        Arc::new(gpui::Image::from_bytes(
+            gpui::ImageFormat::Png,
+            include_bytes!("../branding/AppMark.png").to_vec(),
+        ))
+    });
+    MARK.clone()
+}
 
 fn theme_index(theme: ColorTheme) -> usize {
     ColorTheme::ALL

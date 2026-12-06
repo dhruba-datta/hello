@@ -4,7 +4,8 @@ The mark is a row of rounded bars of uneven height, like a voice. It appears whi
 sunset gradient in the app icon, and alone (as a template image) in the menu bar.
 
 Usage: python3 branding/make-icon.py [website/assets]
-Writes branding/AppIcon-1024.png, branding/AppIcon.icns and branding/StatusIcon.png. With a
+Writes branding/AppIcon-1024.png, branding/AppIcon.icns, branding/StatusIcon.png and
+branding/AppMark.png (the sidebar logo). With a
 directory, it also writes the website's icon-1024, icon-256, favicon-64 and apple-touch-icon.
 Needs Pillow; AppIcon.icns needs macOS iconutil.
 """
@@ -92,6 +93,14 @@ def app_icon():
     return icon
 
 
+def app_mark(pixels=80):
+    """The icon body alone, no shadow margin, for the top of Hello's sidebar (20 pt at 4x)."""
+    corner = round(CORNER * CANVAS / BODY)
+    body = with_mark(gradient(CANVAS, SUNSET))
+    body.putalpha(rounded_mask(CANVAS, 0, corner))
+    return body.resize((pixels, pixels), Image.LANCZOS)
+
+
 def write_icns(master):
     with tempfile.TemporaryDirectory() as work:
         iconset = os.path.join(work, "AppIcon.iconset")
@@ -127,9 +136,10 @@ def main():
     write_icns(master)
     # Menu bar template image at 2x: 19 x 16 points, black on clear (macOS tints it).
     mark(38, 32, (0, 0, 0, 255)).save(os.path.join(here, "StatusIcon.png"))
+    app_mark().save(os.path.join(here, "AppMark.png"))
     if len(sys.argv) > 1:
         write_website(sys.argv[1], master)
-    print("wrote AppIcon-1024.png, AppIcon.icns and StatusIcon.png")
+    print("wrote AppIcon-1024.png, AppIcon.icns, StatusIcon.png and AppMark.png")
 
 
 if __name__ == "__main__":

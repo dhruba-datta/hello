@@ -411,7 +411,7 @@ setup-signing.sh          Creates the local signing certificate
 ## Contributing
 
 Bug reports, ideas and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) and
-[AGENTS.md](AGENTS.md) first. Report security problems privately (see
+[ARCHITECTURE.md](ARCHITECTURE.md) first. Report security problems privately (see
 [SECURITY.md](SECURITY.md)).
 
 ## License

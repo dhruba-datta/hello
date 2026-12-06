@@ -1,14 +1,14 @@
 # Hello website
 
-The product page for Hello, meant for **hello.minutecampus.com**. Plain HTML, CSS and JavaScript:
-no build step, no dependencies, no tracking. It uses the system font, so nothing is loaded from other servers.
+The product page for Hello at **hello.minutecampus.com**. Plain HTML, CSS and JavaScript: no
+build step, no dependencies, no tracking.
 
 | File | Contents |
 |------|----------|
 | `index.html` | All page content |
-| `styles.css` | Styles (dark by default, light when the system asks; brand gradient from the app icon) |
-| `app.js` | Hero typing demo, indicator picker (five styles, Top or Bottom), Bangla examples, mobile menu, active section |
-| `assets/` | App icon, favicon and touch icon |
+| `styles.css` | Styles (light design; sections alternate plain and tinted panels; separate phone layout) |
+| `app.js` | Small interactions: feature rail, Tour screenshots, indicator picker, Bangla examples, mobile menu, active section |
+| `assets/` | App icon, favicon and touch icon (drawn by `../branding/make-icon.py`), hero and footer pictures (with phone versions), `people/` photos, `screens/` app screenshots |
 
 ## Run locally
 

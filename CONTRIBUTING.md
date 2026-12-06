@@ -1,6 +1,6 @@
 # Contributing to Hello
 
-Thanks for your interest in Hello. Read [`AGENTS.md`](AGENTS.md) for how the app is organized
+Thanks for your interest in Hello. Read [`ARCHITECTURE.md`](ARCHITECTURE.md) for how the app is organized
 and the rules every change follows.
 
 ## Ground rules

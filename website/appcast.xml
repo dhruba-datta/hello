@@ -5,23 +5,28 @@
     <link>https://hello.minutecampus.com/appcast.xml</link>
     <language>en</language>
     <item>
-      <title>Hello 1.0.10</title>
-      <pubDate>Mon, 30 Nov 2026 08:15:10 +0000</pubDate>
-      <sparkle:version>11</sparkle:version>
-      <sparkle:shortVersionString>1.0.10</sparkle:shortVersionString>
+      <title>Hello 1.1.0</title>
+      <pubDate>Sun, 06 Dec 2026 12:27:48 +0000</pubDate>
+      <sparkle:version>12</sparkle:version>
+      <sparkle:shortVersionString>1.1.0</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
-      <description><![CDATA[<h2>Hello 1.0.10</h2><ul><li>Installs on other Macs again: the download is no longer refused when opened.</li>
-<li>Fewer notices: the shortcut and paste warnings only show when something really went wrong.</li>
-<li>A quick tap right after dictating no longer locks Hello into recording.</li>
-<li>Hello tells you when a dictation had no sound (muted or unplugged microphone).</li>
-<li>A fresh look that follows your Mac's accent colour, with clearer sidebar groups.</li>
-<li>Search settings from the top of the sidebar.</li>
-<li>Optional AI polish on your Mac: removes filler words and false starts and fixes punctuation, in the style you pick.</li>
-<li>History shows what you said next to the polished text.</li>
-<li>Share with AI apps: apps that support MCP can read your dictations and meeting notes, read-only.</li></ul>]]></description>
-      <enclosure url="https://github.com/dhruba-datta/hello/releases/download/v1.0.10/Hello.dmg"
-        length="40226709" type="application/octet-stream"
-        sparkle:edSignature="7j5F5biXWeKHtp9r0RwgzP7n5DheF06MOci7MrP2OSRGJ6rIUddBZcWNSbvxSt6w/Q1ApUYR5uJ0gU8k26p/Cw==" />
+      <description><![CDATA[<h2>Hello 1.1.0</h2><ul><li>A new look: a simple sidebar, Home as the first page, and Settings in its own sheet.</li>
+<li>Home shows today's dictations, your streak, words and time saved, with Copy on every row.</li>
+<li>Insights: speaking speed, streak calendar, the kinds of apps you dictate into, and Bangla and English share.</li>
+<li>Notetaker writes a summary, to-dos and a title for each meeting, and answers questions about it. Start or stop notes with Option + M.</li>
+<li>Transforms: select text and press Option + 1 to 9 to polish, shorten or change its tone. You can also rewrite selected text by voice.</li>
+<li>Hello learns words you fix after a dictation and adds them to your Dictionary.</li>
+<li>Snippets have their own page. AI polish can use a different style for chat, email and everything else.</li>
+<li>Say "press enter" at the end of a dictation to send it.</li>
+<li>In hands-free mode, click ✓ to paste or ✕ to cancel.</li>
+<li>Hello warns you when a shortcut you pick is already used by macOS or another app, and a Test button checks that Hello hears it.</li>
+<li>Fixed: Hello could freeze at launch, leaving the indicator hidden while dictation still worked.</li>
+<li>Fixed: a second click on a menu button now closes the menu.</li>
+<li>Double-click the top of the window to zoom; the window stays clear of the Dock.</li>
+<li>Faster first AI polish after Hello starts.</li></ul>]]></description>
+      <enclosure url="https://github.com/dhruba-datta/hello/releases/download/v1.1.0/Hello.dmg"
+        length="40498181" type="application/octet-stream"
+        sparkle:edSignature="BBI9Mg2r4qW24r5DV+HdixaAjSx0W6WQaQiNu4m1OWlSewWcuogpQcFgPZiZxnPIyMBITlnClhxcSkXJRB/SDA==" />
     </item>
   </channel>
 </rss>

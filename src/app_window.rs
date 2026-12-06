@@ -13448,7 +13448,7 @@ fn format_count(count: usize) -> String {
 
 /// Hello's release number, shown in the app and used for updates. Keep it equal to
 /// CFBundleShortVersionString in app/Info.plist and the version in Cargo.toml.
-pub(crate) const APP_VERSION: &str = "1.1.2";
+pub(crate) const APP_VERSION: &str = "1.1.3";
 
 /// Hello's logo for the top of the sidebar: the app icon's body without its shadow margin
 /// (`branding/make-icon.py` draws it). Decoded once and shared, so the window doesn't redo

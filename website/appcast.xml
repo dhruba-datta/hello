@@ -5,15 +5,15 @@
     <link>https://hello.minutecampus.com/appcast.xml</link>
     <language>en</language>
     <item>
-      <title>Hello 1.1.2</title>
-      <pubDate>Sun, 06 Dec 2026 14:50:05 +0000</pubDate>
-      <sparkle:version>14</sparkle:version>
-      <sparkle:shortVersionString>1.1.2</sparkle:shortVersionString>
+      <title>Hello 1.1.3</title>
+      <pubDate>Sun, 06 Dec 2026 15:56:24 +0000</pubDate>
+      <sparkle:version>15</sparkle:version>
+      <sparkle:shortVersionString>1.1.3</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
-      <description><![CDATA[<h2>Hello 1.1.2</h2><ul><li>Hello's logo now sits at the top of the sidebar, next to its name.</li></ul>]]></description>
-      <enclosure url="https://github.com/dhruba-datta/hello/releases/download/v1.1.2/Hello.dmg"
-        length="40524118" type="application/octet-stream"
-        sparkle:edSignature="laD6fA03s9u5FvBFdVaP0ZsAmZeaV/PbvY+frNL4fAi6fCVSBehP7UQpiSdzI8gkgX7mGW3TDJrb9vJjqYtBDg==" />
+      <description><![CDATA[<h2>Hello 1.1.3</h2><ul><li>AI polish is about a third faster: it reuses your own words as it writes, so the text appears sooner, especially after long dictations.</li></ul>]]></description>
+      <enclosure url="https://github.com/dhruba-datta/hello/releases/download/v1.1.3/Hello.dmg"
+        length="40519445" type="application/octet-stream"
+        sparkle:edSignature="8YjJgtCq3ohQLC/QFZ2BneL6DVFumCAV9ckoaoeGKqM3BD8ALjA5Woq6NFMj0WBfcu6eHvtHU44H/2Nf2OWoBw==" />
     </item>
   </channel>
 </rss>

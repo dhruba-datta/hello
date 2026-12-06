@@ -10,7 +10,7 @@
 
   // Header: a border appears once the page scrolls.
   const header = $(".site-header");
-  const onScroll = () => header.classList.toggle("scrolled", window.scrollY > 8);
+  const onScroll = () => header.classList.toggle("scrolled", window.scrollY > 24);
   onScroll();
   window.addEventListener("scroll", onScroll, { passive: true });
 
@@ -35,7 +35,7 @@
   const navLinks = $$(".nav-links a");
   const linkFor = new Map(navLinks.map((a) => [a.getAttribute("href").slice(1), a]));
   // Sections that share a link. "download" clears the highlight.
-  const sectionLink = { how: "tour", tour: "tour", features: "features", bangla: "bangla", notetaker: "notetaker", privacy: "privacy", setup: "setup", faq: "faq", download: null };
+  const sectionLink = { how: "how", features: "features", who: "features", tour: "features", indicator: "features", bangla: "bangla", notetaker: "notetaker", setup: null, privacy: "privacy", faq: "faq", download: null };
   const setActive = (key) => {
     navLinks.forEach((a) => a.removeAttribute("aria-current"));
     const link = key ? linkFor.get(key) : null;
@@ -51,6 +51,8 @@
       const el = document.getElementById(id);
       if (el) spy.observe(el);
     });
+    // The hero, the quotes strip and the footer area clear the highlight.
+    $$(".hero, .say, .finale").forEach((el) => spy.observe(el));
   }
 
   // Reveal sections as they scroll into view.
@@ -323,6 +325,55 @@
         shotImg.style.opacity = "1";
       }, reduceMotion ? 0 : 150);
     });
+  }
+
+  // Feature rail: moves on by one card every few seconds. After the last card it glides
+  // back to the first (no endless loop). It waits while the pointer, focus or a finger is
+  // on it, while it is off screen, and never moves by itself with reduced motion on.
+  const rail = $("#feature-rail");
+  if (rail) {
+    const AUTO_STEP_MS = 3000;
+    const RESUME_AFTER_MS = 6000;
+    const behavior = reduceMotion ? "auto" : "smooth";
+    const cardStep = () => {
+      const cards = rail.children;
+      if (cards.length < 2) return rail.clientWidth;
+      return cards[1].offsetLeft - cards[0].offsetLeft;
+    };
+    const atEnd = () => rail.scrollLeft + rail.clientWidth >= rail.scrollWidth - 4;
+    const atStart = () => rail.scrollLeft <= 4;
+    const advance = (direction) => {
+      if (direction > 0 && atEnd()) rail.scrollTo({ left: 0, behavior });
+      else if (direction < 0 && atStart()) rail.scrollTo({ left: rail.scrollWidth, behavior });
+      else rail.scrollBy({ left: cardStep() * direction, behavior });
+    };
+
+    let hovered = false;
+    let visible = false;
+    let resumeAt = 0;
+    const holdFor = (ms) => { resumeAt = Date.now() + ms; };
+    const running = () => !reduceMotion && visible && !hovered && !document.hidden && Date.now() >= resumeAt
+      && !rail.contains(document.activeElement);
+
+    setInterval(() => { if (running()) advance(1); }, AUTO_STEP_MS);
+
+    rail.addEventListener("mouseenter", () => { hovered = true; });
+    rail.addEventListener("mouseleave", () => { hovered = false; holdFor(1500); });
+    // A swipe or a scroll wheel: let the person read before moving on again.
+    ["pointerdown", "wheel", "touchstart"].forEach((type) =>
+      rail.addEventListener(type, () => holdFor(RESUME_AFTER_MS), { passive: true }));
+    if ("IntersectionObserver" in window) {
+      new IntersectionObserver(([entry]) => {
+        visible = entry.isIntersecting;
+        if (visible) holdFor(1200);
+      }, { threshold: 0.4 }).observe(rail);
+    }
+
+    // The arrow buttons move one card, and wrap around at either end.
+    $$("[data-rail]").forEach((button) => button.addEventListener("click", () => {
+      advance(Number(button.dataset.rail));
+      holdFor(RESUME_AFTER_MS);
+    }));
   }
 
   $("#year").textContent = String(new Date().getFullYear());

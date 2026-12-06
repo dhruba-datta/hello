@@ -5,20 +5,15 @@
     <link>https://hello.minutecampus.com/appcast.xml</link>
     <language>en</language>
     <item>
-      <title>Hello 1.1.1</title>
-      <pubDate>Sun, 06 Dec 2026 14:38:32 +0000</pubDate>
-      <sparkle:version>13</sparkle:version>
-      <sparkle:shortVersionString>1.1.1</sparkle:shortVersionString>
+      <title>Hello 1.1.2</title>
+      <pubDate>Sun, 06 Dec 2026 14:50:05 +0000</pubDate>
+      <sparkle:version>14</sparkle:version>
+      <sparkle:shortVersionString>1.1.2</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
-      <description><![CDATA[<h2>Hello 1.1.1</h2><ul><li>Notetaker now hears Bangla calls, even when dictation is set to your main language only.</li>
-<li>A part of a meeting that one language model missed is tried again with the other one.</li>
-<li>Quiet microphones in calls are raised to a normal level before transcribing.</li>
-<li>Fewer repeated lines when the other side of a call is also heard through your speakers.</li>
-<li>Call names from WhatsApp no longer carry hidden characters, and the app name is no longer shown twice.</li>
-<li>The meeting notice is laid out more evenly, with its buttons on their own row.</li></ul>]]></description>
-      <enclosure url="https://github.com/dhruba-datta/hello/releases/download/v1.1.1/Hello.dmg"
-        length="40512073" type="application/octet-stream"
-        sparkle:edSignature="ut143gSKw+kj/AmY6ZLlCjlsR4x3AO01ugKYkAMfwx+1OtdfyTEeoCCDnMC1QpWIKzXemVd6DOKBfFzekEw0AQ==" />
+      <description><![CDATA[<h2>Hello 1.1.2</h2><ul><li>Hello's logo now sits at the top of the sidebar, next to its name.</li></ul>]]></description>
+      <enclosure url="https://github.com/dhruba-datta/hello/releases/download/v1.1.2/Hello.dmg"
+        length="40524118" type="application/octet-stream"
+        sparkle:edSignature="laD6fA03s9u5FvBFdVaP0ZsAmZeaV/PbvY+frNL4fAi6fCVSBehP7UQpiSdzI8gkgX7mGW3TDJrb9vJjqYtBDg==" />
     </item>
   </channel>
 </rss>

@@ -993,7 +993,10 @@ pub fn speaker_name(
 struct SecondLanguageTrack {
     model: Transcriber,
     language: String,
-    /// Present for Auto-detect; without it every chunk uses the second model.
+    /// "Always second language": every chunk uses the second model.
+    always: bool,
+    /// Picks the model for each chunk. Without it the main model goes first and the
+    /// second one only gets chunks the main model heard nothing in.
     detector: Option<crate::parakeet::LanguageDetector>,
 }
 
@@ -1001,30 +1004,31 @@ struct SecondLanguageTrack {
 const DETECTION_RMS_FLOOR: f32 = 0.004;
 
 impl SecondLanguageTrack {
+    /// Meetings check every chunk even when dictation is set to "Always main language":
+    /// that setting is about the person dictating, while a call can be in either language
+    /// (a Bangla call went through the English model alone and came back empty).
     fn load() -> Option<Self> {
         use crate::app_settings::LanguageRouting;
         let second = crate::app_settings::second_language()?;
-        if second.routing == LanguageRouting::Main {
-            return None;
-        }
         let definition = crate::transcription_models::definition(second.selection.model);
         if !crate::transcription_models::is_installed(definition, &second.selection.language) {
             return None;
         }
-        let detector = match second.routing {
-            LanguageRouting::Auto => match crate::parakeet::LanguageDetector::load() {
-                Ok(detector) => Some(detector),
-                Err(error) => {
-                    tracing::warn!(%error, "meeting language detection unavailable");
-                    return None;
-                }
-            },
-            LanguageRouting::Second | LanguageRouting::Main => None,
+        let always = second.routing == LanguageRouting::Second;
+        let detector = if always {
+            None
+        } else {
+            crate::parakeet::LanguageDetector::load()
+                .inspect_err(
+                    |error| tracing::warn!(%error, "meeting language detection unavailable"),
+                )
+                .ok()
         };
         match Transcriber::load_selection(&second.selection) {
             Ok(model) => Some(Self {
                 model,
                 language: second.selection.language,
+                always,
                 detector,
             }),
             Err(error) => {
@@ -1036,13 +1040,13 @@ impl SecondLanguageTrack {
 
     /// Whether this chunk should go to the second-language model.
     fn claims(&mut self, chunk: &[f32]) -> bool {
-        let Some(detector) = &mut self.detector else {
+        if self.always {
             return true;
+        }
+        let Some(detector) = &mut self.detector else {
+            return false;
         };
-        let energy = (chunk.iter().map(|sample| sample * sample).sum::<f32>()
-            / chunk.len().max(1) as f32)
-            .sqrt();
-        if energy < DETECTION_RMS_FLOOR {
+        if !has_speech_energy(chunk) {
             return false;
         }
         match detector.detect(chunk) {
@@ -1054,6 +1058,32 @@ impl SecondLanguageTrack {
             }
         }
     }
+}
+
+fn has_speech_energy(chunk: &[f32]) -> bool {
+    let energy = (chunk.iter().map(|sample| sample * sample).sum::<f32>()
+        / chunk.len().max(1) as f32)
+        .sqrt();
+    energy >= DETECTION_RMS_FLOOR
+}
+
+/// Brings a quiet chunk up to a normal level. Some calls leave the microphone very low
+/// (a Bangla call peaked at -38 dBFS), below the speech floor, so the speaker's own lines
+/// were skipped. Chunks without a clear voice peak are left alone, so silence isn't boosted.
+fn level_chunk(chunk: &[f32]) -> std::borrow::Cow<'_, [f32]> {
+    const TARGET_PEAK: f32 = 0.5;
+    const QUIETEST_VOICE_PEAK: f32 = 0.004; // -48 dBFS
+    const MAX_GAIN: f32 = 40.0; // 32 dB
+    let peak = chunk.iter().fold(0.0_f32, |peak, sample| peak.max(sample.abs()));
+    if peak >= TARGET_PEAK || peak < QUIETEST_VOICE_PEAK {
+        return std::borrow::Cow::Borrowed(chunk);
+    }
+    let gain = (TARGET_PEAK / peak).min(MAX_GAIN);
+    std::borrow::Cow::Owned(chunk.iter().map(|sample| sample * gain).collect())
+}
+
+fn heard_nothing(result: &crate::transcription::Transcript) -> bool {
+    result.segments.iter().all(|segment| segment.text.trim().is_empty()) && result.text.trim().is_empty()
 }
 
 /// Removes a finished meeting's audio tracks, keeping its transcript and notes.
@@ -1180,6 +1210,13 @@ fn heard_words(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// Two recognitions of the same spoken word. The call and its echo are recognised apart,
+/// and Bangla spellings drift between them ("অথনিক" / "অধেনি"), so a near spelling counts.
+fn sounds_alike(heard: &str, said: &str) -> bool {
+    let length = heard.chars().count().max(said.chars().count());
+    length >= 3 && crate::dictionary::edit_distance(heard, said) * 3 <= length
+}
+
 /// Drops microphone lines that are only the call coming out of the speakers: the
 /// microphone hears them again, so without this every sentence shows twice. A line counts
 /// as an echo when it overlaps call audio in time and most of its words were said there.
@@ -1216,7 +1253,11 @@ fn drop_echo(transcript: &mut Vec<TranscriptEntry>) -> usize {
             .collect();
         let heard_on_call = words
             .iter()
-            .filter(|word| nearby.iter().any(|(_, _, said)| said.contains(*word)))
+            .filter(|word| {
+                nearby
+                    .iter()
+                    .any(|(_, _, said)| said.contains(*word) || said.iter().any(|said| sounds_alike(word, said)))
+            })
             .count();
         // Keep the line unless at least 70% of it was said on the call.
         heard_on_call * 10 < words.len() * 7
@@ -1259,11 +1300,25 @@ fn transcribe_track(
         }
         let chunk_start_ms = chunk_index as u64 * 30_000 + source_offset_ms;
         let chunk_duration_ms = chunk.len() as u64 * 1_000 / u64::from(SAMPLE_RATE);
+        let chunk = &*level_chunk(chunk);
         let use_second = second.as_mut().is_some_and(|second| second.claims(chunk));
-        let result = match second {
+        let mut result = match second {
             Some(second) if use_second => second.model.transcribe_segments(chunk.to_vec())?,
             _ => model.transcribe_segments(chunk.to_vec())?,
         };
+        // A chunk with speech that one model heard nothing in gets the other model: the
+        // detector can be wrong, and the English model returns nothing for Bangla speech.
+        if heard_nothing(&result) && has_speech_energy(chunk) {
+            let retry = match second {
+                Some(second) if !use_second => Some(second.model.transcribe_segments(chunk.to_vec())?),
+                Some(_) => Some(model.transcribe_segments(chunk.to_vec())?),
+                None => None,
+            };
+            if let Some(retry) = retry.filter(|retry| !heard_nothing(retry)) {
+                tracing::info!(chunk_index, ?source, "meeting chunk heard by the other language model");
+                result = retry;
+            }
+        }
         if !result.segments.is_empty() {
             transcript.extend(result.segments.into_iter().filter_map(|segment| {
                 let text = segment.text.trim().to_string();
@@ -1303,6 +1358,7 @@ pub fn list() -> Result<Vec<MeetingManifest>> {
         if let Ok(data) = fs::read(&path)
             && let Ok(mut manifest) = serde_json::from_slice::<MeetingManifest>(&data)
         {
+            manifest.title = crate::meeting_context::without_direction_marks(&manifest.title);
             manifest.details = crate::meeting_context::MeetingDetails::read(&directory);
             manifest.speakers = crate::speakers::SpeakerTable::read(&directory);
             if manifest.status.is_active()

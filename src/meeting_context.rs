@@ -68,9 +68,20 @@ impl MeetingDetails {
     }
 
     pub fn read(directory: &Path) -> Option<Self> {
-        std::fs::read(directory.join(DETAILS_FILE))
+        let mut details: Self = std::fs::read(directory.join(DETAILS_FILE))
             .ok()
-            .and_then(|data| serde_json::from_slice(&data).ok())
+            .and_then(|data| serde_json::from_slice(&data).ok())?;
+        details.clean_names();
+        Some(details)
+    }
+
+    /// Drops invisible direction marks (saved by older versions) from the names shown.
+    fn clean_names(&mut self) {
+        for text in [&mut self.title, &mut self.app, &mut self.window_title] {
+            if let Some(value) = text.as_mut() {
+                *value = without_direction_marks(value);
+            }
+        }
     }
 
     pub fn write(&self, directory: &Path) -> std::io::Result<()> {
@@ -119,6 +130,7 @@ pub fn gather(app: Option<&str>, platform: Option<&str>, read_tabs: bool) -> Mee
             details.url = event.url.clone();
         }
     }
+    details.clean_names();
     if details.title.is_none() {
         details.title = details.platform.as_deref().map(|platform| match platform {
             "Zoom" | "Webex" | "Microsoft Teams" | "Google Meet" => format!("{platform} meeting"),
@@ -210,9 +222,23 @@ fn apply_call_title(
     }
 }
 
+/// Removes the invisible text-direction marks some apps put in names (WhatsApp writes
+/// "\u{200e}S Mama"), so they don't end up in titles or break name comparisons.
+pub fn without_direction_marks(text: &str) -> String {
+    text.chars()
+        .filter(|character| {
+            !matches!(character, '\u{200e}' | '\u{200f}' | '\u{061c}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
 /// The meaningful part of a call window or tab title, without the browser,
 /// profile, recording notices or a bare meeting code.
 pub fn call_title(raw: &str, profiles: &[BrowserProfile], app: &str) -> Option<String> {
+    let raw = &without_direction_marks(raw);
+    let app = &without_direction_marks(app);
     let noise = [
         "google chrome",
         "brave",
@@ -531,6 +557,10 @@ mod tests {
             Some("Q3 planning")
         );
         assert_eq!(call_title("Zoom Meeting", &[], "zoom.us"), None);
+        assert_eq!(
+            call_title("\u{200e}S Mama - WhatsApp voice call", &[], "\u{200e}WhatsApp").as_deref(),
+            Some("S Mama")
+        );
     }
 
     #[test]

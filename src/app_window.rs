@@ -10160,9 +10160,17 @@ impl AppWindow {
             )
         };
         let details = meeting.details.clone().unwrap_or_default();
+        // The app chip is left out when it only repeats the platform ("WhatsApp" twice).
         let app_label = details
             .app
             .clone()
+            .filter(|app| {
+                details.browser_profile.is_some()
+                    || details
+                        .platform
+                        .as_deref()
+                        .is_none_or(|platform| !platform.eq_ignore_ascii_case(app))
+            })
             .map(|app| match &details.browser_profile {
                 Some(profile) => format!("{app} · {profile} profile"),
                 None => app,
@@ -13457,7 +13465,7 @@ fn format_count(count: usize) -> String {
 
 /// Hello's release number, shown in the app and used for updates. Keep it equal to
 /// CFBundleShortVersionString in app/Info.plist and the version in Cargo.toml.
-pub(crate) const APP_VERSION: &str = "1.1.0";
+pub(crate) const APP_VERSION: &str = "1.1.1";
 
 fn theme_index(theme: ColorTheme) -> usize {
     ColorTheme::ALL

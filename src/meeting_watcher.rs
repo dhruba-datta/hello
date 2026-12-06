@@ -31,7 +31,7 @@ use crate::{config, recognition};
 /// How long a call app must be off the microphone before notes stop.
 const CALL_ENDED_AFTER: Duration = Duration::from_secs(20);
 const WINDOW_WIDTH: f32 = 344.0;
-const WINDOW_HEIGHT: f32 = 150.0;
+const WINDOW_HEIGHT: f32 = 158.0;
 const WINDOW_MARGIN: f32 = 18.0;
 const NOTICE_HEIGHT: f32 = 98.0;
 /// How long a notice stays on screen.
@@ -164,6 +164,8 @@ pub enum Launch {
     /// Developer meeting detection; `offer_preview` shows an offer immediately.
     #[cfg(debug_assertions)]
     MeetingWatch { offer_preview: bool },
+    /// The "Meeting detected" notice, shown at once (`preview meeting-offer`).
+    MeetingOfferPreview,
     /// One isolated, deterministic UI preview without app services.
     Shell(crate::app_window::AppWindowPreview),
 }
@@ -186,6 +188,7 @@ pub fn run(shutdown: &'static AtomicBool, launch: Launch) -> Result<()> {
         Launch::DictationHudPreview => (None, true, false, None),
         #[cfg(debug_assertions)]
         Launch::MeetingWatch { offer_preview } => (None, false, offer_preview, None),
+        Launch::MeetingOfferPreview => (None, false, true, None),
         Launch::Shell(shell_preview) => (None, false, false, Some(shell_preview)),
     };
     shutdown.store(false, Ordering::Relaxed);
@@ -298,8 +301,8 @@ pub fn run(shutdown: &'static AtomicBool, launch: Launch) -> Result<()> {
                 if preview {
                     let _ = controller_events.send(ControllerEvent::Offer(MeetingCandidate {
                         key: "preview".into(),
-                        title: "Design sync".into(),
-                        source: MeetingSource::Zoom,
+                        title: "WhatsApp call".into(),
+                        source: MeetingSource::WhatsApp,
                         app: None,
                     }));
                 }
@@ -1522,18 +1525,19 @@ struct MeetingOffer {
 
 impl Render for MeetingOffer {
     fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        use crate::desktop_ui::{Glyph, TINT_PINK, glyph_badge};
+        use crate::desktop_ui::Glyph;
         crate::desktop_ui::apply_theme(crate::app_settings::color_theme(), window.appearance());
         let dismiss = self.commands.clone();
         let record = self.commands.clone();
         let candidate = self.candidate.clone();
         let is_preview = candidate.key == "preview";
+        // One left edge for the label, title and text (beside the icon tile), and the
+        // buttons on their own row with the same 16 pt margin as the top.
         div()
             .flex()
             .flex_col()
             .size_full()
-            .gap_3()
-            .p(px(14.0))
+            .p(px(16.0))
             .bg(rgb(0x1f1f22))
             .border_1()
             .border_color(rgb(0x34343b))
@@ -1542,20 +1546,30 @@ impl Render for MeetingOffer {
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(glyph_badge(Glyph::Mic, 36.0, TINT_PINK))
+                    .items_start()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .size(px(34.0))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(10.0))
+                            .bg(rgb(0x2c2c31))
+                            .child(crate::desktop_ui::glyph(Glyph::Mic, 17.0, 0xd1d1d6)),
+                    )
                     .child(
                         div()
                             .flex_1()
                             .min_w(px(0.0))
                             .flex()
                             .flex_col()
-                            .gap(px(2.0))
                             .child(
                                 div()
-                                    .text_size(px(10.5))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_size(px(11.0))
+                                    .line_height(px(14.0))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
                                     .text_color(rgb(0x98989d))
                                     .child(format!(
                                         "Meeting detected · {}",
@@ -1564,28 +1578,32 @@ impl Render for MeetingOffer {
                             )
                             .child(
                                 div()
+                                    .mt(px(2.0))
                                     .overflow_x_hidden()
                                     .truncate()
                                     .text_size(px(15.0))
+                                    .line_height(px(20.0))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(rgb(0xf5f5f7))
                                     .child(self.candidate.title.clone()),
+                            )
+                            .child(
+                                div()
+                                    .mt(px(6.0))
+                                    .text_size(px(12.0))
+                                    .line_height(px(16.0))
+                                    .text_color(rgb(0xa1a1a6))
+                                    .child("Take private notes on this Mac. Let others know you're recording."),
                             ),
                     ),
             )
             .child(
                 div()
-                    .text_size(px(11.0))
-                    .text_color(rgb(0x98989d))
-                    .child("Take private notes on this Mac. Let others know you're recording."),
-            )
-            .child(
-                div()
+                    .mt_auto()
                     .flex()
-                    .flex_1()
-                    .items_end()
+                    .items_center()
                     .justify_end()
-                    .gap_2()
+                    .gap(px(8.0))
                     .child(secondary_button("not-now", "Not now", move |window| {
                         if dismiss.try_send(ControllerCommand::Dismiss).is_ok() {
                             window.remove_window();
@@ -1631,6 +1649,7 @@ fn button(
     div()
         .id(id)
         .h(px(30.0))
+        .min_w(px(84.0))
         .px(px(14.0))
         .flex()
         .items_center()

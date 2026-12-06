@@ -338,6 +338,7 @@ enum DevToggle {
 #[derive(Clone, Copy, ValueEnum)]
 enum AppPreviewTarget {
     DictationHud,
+    MeetingOffer,
     HudLab,
     Onboarding,
     Settings,
@@ -463,6 +464,9 @@ fn main() -> Result<()> {
                     meeting_watcher::Launch::DictationHudPreview,
                 );
             }
+            if matches!(target, AppPreviewTarget::MeetingOffer) {
+                return meeting_watcher::run(&SHUTDOWN, meeting_watcher::Launch::MeetingOfferPreview);
+            }
             if !transcription_models::LANGUAGES
                 .iter()
                 .any(|(code, _)| *code == language)
@@ -491,7 +495,7 @@ fn main() -> Result<()> {
                 AppPreviewTarget::Meetings => developer_control::DeveloperPane::Meetings,
                 AppPreviewTarget::Activity => developer_control::DeveloperPane::Activity,
                 AppPreviewTarget::History => developer_control::DeveloperPane::History,
-                AppPreviewTarget::DictationHud => unreachable!(),
+                AppPreviewTarget::DictationHud | AppPreviewTarget::MeetingOffer => unreachable!(),
             };
             let model_state = match model_state {
                 AppPreviewModelState::Actual => app_window::PreviewModelState::Actual,

@@ -5,17 +5,15 @@
     <link>https://hello.minutecampus.com/appcast.xml</link>
     <language>en</language>
     <item>
-      <title>Hello 1.3.1</title>
-      <pubDate>Sun, 20 Dec 2026 21:22:30 +0000</pubDate>
-      <sparkle:version>21</sparkle:version>
-      <sparkle:shortVersionString>1.3.1</sparkle:shortVersionString>
+      <title>Hello 1.3.2</title>
+      <pubDate>Sun, 20 Dec 2026 21:42:32 +0000</pubDate>
+      <sparkle:version>22</sparkle:version>
+      <sparkle:shortVersionString>1.3.2</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
-      <description><![CDATA[<h2>Hello 1.3.1</h2><ul><li>Questions get their question mark everywhere in a dictation, not only at the end, including questions like "Don't we need this?".</li>
-<li>New: install Hello with one command in Terminal, with no macOS warning: curl -fsSL https://hello.minutecampus.com/install.sh | sh</li>
-<li>The download now includes a short guide for opening Hello the first time.</li></ul>]]></description>
-      <enclosure url="https://github.com/dhruba-datta/hello/releases/download/v1.3.1/Hello.dmg"
-        length="40573405" type="application/octet-stream"
-        sparkle:edSignature="AD29F5CNJ/z3ggmIv8V8iS9upKylAbEkkXAlsjzW+LIWl+9hiXrLXjHhanVv3ybPkFnj7aNQQ3lf2BkcTc9bCA==" />
+      <description><![CDATA[<h2>Hello 1.3.2</h2><ul><li>Hello always shows in the Apps library. If macOS knew other copies of Hello (in the Trash, in Downloads or on an opened Hello.dmg), the Apps library could show none. Hello now takes those copies off the list by itself; your files aren't touched.</li></ul>]]></description>
+      <enclosure url="https://github.com/dhruba-datta/hello/releases/download/v1.3.2/Hello.dmg"
+        length="40619035" type="application/octet-stream"
+        sparkle:edSignature="Ue57TXnfTQHZJ4hRQaaJ685MxFbcwZ3Gyt0IHZ9V1KDQQO7RIpRQa+NU1dW8Stc/vWvXmzWSmdw8mj35t6esDg==" />
     </item>
   </channel>
 </rss>

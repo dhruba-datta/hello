@@ -5,16 +5,21 @@
     <link>https://hello.minutecampus.com/appcast.xml</link>
     <language>en</language>
     <item>
-      <title>Hello 1.1.6</title>
-      <pubDate>Sun, 20 Dec 2026 18:20:21 +0000</pubDate>
-      <sparkle:version>18</sparkle:version>
-      <sparkle:shortVersionString>1.1.6</sparkle:shortVersionString>
+      <title>Hello 1.2.0</title>
+      <pubDate>Sun, 20 Dec 2026 19:55:38 +0000</pubDate>
+      <sparkle:version>19</sparkle:version>
+      <sparkle:shortVersionString>1.2.0</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
-      <description><![CDATA[<h2>Hello 1.1.6</h2><ul><li>Two Macs with Universal Control: Hello no longer opens on the Mac you just left. While your mouse is on the other Mac, the dictation shortcut is ignored here, and a short message tells you to click there once, then dictate.</li>
-<li>Install this version on both Macs: each one only checks for itself.</li></ul>]]></description>
-      <enclosure url="https://github.com/dhruba-datta/hello/releases/download/v1.1.6/Hello.dmg"
-        length="40562499" type="application/octet-stream"
-        sparkle:edSignature="AH71k96AXFjupDJgki4w0xBOiwOt2WjWeDPJHjVKdb4Eb9M55by9mxxFFllTZ0KVI+IGvCRaUf9tl9/I+hyeDQ==" />
+      <description><![CDATA[<h2>Hello 1.2.0</h2><ul><li>A new look: the sidebar is its own panel, with pages in groups, and your profile, Help and Settings in one row at the bottom.</li>
+<li>Simpler pages: one column everywhere. Click a meeting, a dictation or a mode to open it on its own page; Back or Esc returns to the list.</li>
+<li>Home is cleaner: your meetings and your dictations. Your numbers are on Insights.</li>
+<li>Messages now show as a small pill under the menu bar, with shorter texts.</li>
+<li>When a meeting starts, a small card offers to take notes.</li>
+<li>One set of icons everywhere, also on buttons and menus.</li>
+<li>The button that hid the sidebar is gone; the sidebar always shows.</li></ul>]]></description>
+      <enclosure url="https://github.com/dhruba-datta/hello/releases/download/v1.2.0/Hello.dmg"
+        length="40553183" type="application/octet-stream"
+        sparkle:edSignature="B5hQXpr4JR61JZY+HfcX0ouvhi3bX4gFCDJleE90XPEQLAuB9TDciFj22U60jT79kEAjRfb5OSYpW1v6wuUUCg==" />
     </item>
   </channel>
 </rss>

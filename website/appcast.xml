@@ -5,15 +5,19 @@
     <link>https://hello.minutecampus.com/appcast.xml</link>
     <language>en</language>
     <item>
-      <title>Hello 1.3.2</title>
-      <pubDate>Sun, 20 Dec 2026 21:42:32 +0000</pubDate>
-      <sparkle:version>22</sparkle:version>
-      <sparkle:shortVersionString>1.3.2</sparkle:shortVersionString>
+      <title>Hello 1.3.3</title>
+      <pubDate>Sun, 20 Dec 2026 22:17:52 +0000</pubDate>
+      <sparkle:version>23</sparkle:version>
+      <sparkle:shortVersionString>1.3.3</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
-      <description><![CDATA[<h2>Hello 1.3.2</h2><ul><li>Hello always shows in the Apps library. If macOS knew other copies of Hello (in the Trash, in Downloads or on an opened Hello.dmg), the Apps library could show none. Hello now takes those copies off the list by itself; your files aren't touched.</li></ul>]]></description>
-      <enclosure url="https://github.com/dhruba-datta/hello/releases/download/v1.3.2/Hello.dmg"
-        length="40619035" type="application/octet-stream"
-        sparkle:edSignature="Ue57TXnfTQHZJ4hRQaaJ685MxFbcwZ3Gyt0IHZ9V1KDQQO7RIpRQa+NU1dW8Stc/vWvXmzWSmdw8mj35t6esDg==" />
+      <description><![CDATA[<h2>Hello 1.3.3</h2><ul><li>New Insights page: a green activity calendar with Month and Year views; hover a day to see its words and dictations</li>
+<li>Time saved against typing, and your speaking speed</li>
+<li>When you dictate: your busiest hours and days of the week</li>
+<li>Where you dictate: your apps with their logos and how many words went into each</li>
+<li>How Hello is working: how fast your text is ready, AI polish and your languages, explained in plain words</li></ul>]]></description>
+      <enclosure url="https://github.com/dhruba-datta/hello/releases/download/v1.3.3/Hello.dmg"
+        length="40630994" type="application/octet-stream"
+        sparkle:edSignature="2KHWj/UUPw7+n3rl73o9Auz4BoSCy+P0LOnonVQri5cte0u0tIprFnfwjUIWeukKSXyROexOAPFFyslilwNSAw==" />
     </item>
   </channel>
 </rss>

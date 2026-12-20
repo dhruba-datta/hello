@@ -231,6 +231,10 @@ pub fn run(shutdown: &'static AtomicBool, launch: Launch) -> Result<()> {
         .as_ref()
         .map(|listener| listener.event_path.clone());
     let typing_enabled = listener.is_some();
+    // Only the real app: keeps Hello in the Apps library (see app_registration.rs).
+    if listener.is_some() {
+        crate::app_registration::tidy_in_background();
+    }
     let event_log = app_event_path
         .as_ref()
         .map(|path| crate::events::EventLog::create(path))

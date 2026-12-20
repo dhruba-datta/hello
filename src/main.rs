@@ -1,6 +1,7 @@
 #[cfg(target_os = "macos")]
 mod accessibility;
 mod app_paths;
+mod app_registration;
 #[cfg(target_os = "macos")]
 mod app_settings;
 #[cfg(target_os = "macos")]

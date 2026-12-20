@@ -112,6 +112,10 @@ enum Command {
     Cancel {
         reply: SyncSender<()>,
     },
+    PieceSoFar {
+        from: usize,
+        reply: SyncSender<Option<(Vec<f32>, usize)>>,
+    },
     SelectMicrophone {
         revision: u64,
         device: Option<String>,
@@ -306,6 +310,11 @@ impl DictationAudio {
 
     pub fn finish(&self, at: CaptureInstant) -> Result<Finish> {
         self.call(|reply| Command::Finish { at, reply })
+    }
+
+    /// The recording so far from sample `from` to its latest pause; the recording goes on.
+    pub fn piece_so_far(&self, from: usize) -> Result<Option<(Vec<f32>, usize)>> {
+        self.call(|reply| Command::PieceSoFar { from, reply })
     }
 
     pub fn cancel(&self) -> Result<()> {
@@ -526,6 +535,9 @@ impl Owner {
                 self.capture.cancel();
                 self.state.recording.store(false, Ordering::Release);
                 let _ = reply.send(());
+            }
+            Command::PieceSoFar { from, reply } => {
+                let _ = reply.send(self.capture.piece_so_far(from));
             }
             Command::SelectMicrophone { revision, device } => {
                 self.input.request_selection(revision, device.as_deref());

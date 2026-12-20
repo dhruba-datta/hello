@@ -23,6 +23,7 @@ use crate::dictation_indicator::{self, DictationIndicatorUi};
 use crate::meeting::{self, MeetingRequest};
 use crate::meeting_detection::{
     MeetingCandidate, MeetingDetector, MeetingSource, candidate_from_microphone,
+    candidate_from_open_call,
 };
 use crate::microphone_activity::active_microphone_applications;
 use crate::transcription_preparation::TranscriptionPreparation;
@@ -30,8 +31,16 @@ use crate::{config, recognition};
 
 /// How long a call app must be off the microphone before notes stop.
 const CALL_ENDED_AFTER: Duration = Duration::from_secs(20);
+/// How often call windows are looked at while no meeting records, and while one does.
+const CALL_WINDOW_CHECK: Duration = Duration::from_secs(2);
+const CALL_WINDOW_RECHECK: Duration = Duration::from_secs(5);
+/// How long the "take notes" offer stays on screen.
+const OFFER_DURATION: Duration = Duration::from_secs(30);
 const WINDOW_WIDTH: f32 = 344.0;
-const WINDOW_HEIGHT: f32 = 158.0;
+const OFFER_WIDTH: f32 = 548.0;
+const OFFER_HEIGHT: f32 = 60.0;
+/// Room under the bar for the dictation indicator (64 pt window, 14 pt above the Dock).
+const OFFER_BOTTOM_GAP: f32 = 84.0;
 const WINDOW_MARGIN: f32 = 18.0;
 const NOTICE_HEIGHT: f32 = 98.0;
 /// How long a notice stays on screen.
@@ -64,6 +73,11 @@ struct ActiveRecording {
     app: Option<&'static str>,
     /// When the call app was last seen holding the microphone.
     app_seen_at: Instant,
+    /// The browser or app whose window showed the call (found without the microphone).
+    window_app: Option<&'static str>,
+    /// When that window last showed the call, and when it was last looked at.
+    window_seen_at: Instant,
+    window_checked_at: Instant,
     stop: Arc<AtomicBool>,
     started: Receiver<()>,
     reported_started: bool,
@@ -301,9 +315,10 @@ pub fn run(shutdown: &'static AtomicBool, launch: Launch) -> Result<()> {
                 if preview {
                     let _ = controller_events.send(ControllerEvent::Offer(MeetingCandidate {
                         key: "preview".into(),
-                        title: "WhatsApp call".into(),
-                        source: MeetingSource::WhatsApp,
+                        title: "Weekly sync".into(),
+                        source: MeetingSource::GoogleMeet,
                         app: None,
+                        window_app: None,
                     }));
                 }
                 if let Err(error) = controller_loop(
@@ -743,6 +758,7 @@ async fn drive_ui(
     cx: &mut gpui::AsyncApp,
 ) {
     let mut offer_window: Option<WindowHandle<MeetingOffer>> = None;
+    let mut offer_shown_at = Instant::now();
     let mut notice_window: Option<(WindowHandle<NoticeWindow>, Instant)> = None;
     let mut secure_input = SecureInputWatch::default();
     let mut secure_input_check_at = Instant::now();
@@ -817,6 +833,10 @@ async fn drive_ui(
                     .ok()
                     .map(|window| (window, Instant::now()));
             });
+        }
+        // The offer goes away on its own; Notetaker in the menu bar still starts notes.
+        if offer_window.is_some() && offer_shown_at.elapsed() >= OFFER_DURATION {
+            let _ = cx.update(|cx| close_window(offer_window.take(), cx));
         }
         if notice_window
             .as_ref()
@@ -1014,6 +1034,7 @@ async fn drive_ui(
                 ControllerEvent::Offer(candidate) => {
                     close_window(offer_window.take(), cx);
                     offer_window = open_offer(candidate, ui.commands.clone(), cx).ok();
+                    offer_shown_at = Instant::now();
                 }
                 ControllerEvent::Starting => ui.show_meeting_window(
                     offer_window.take(),
@@ -1150,6 +1171,8 @@ fn controller_loop(
     let mut detector = MeetingDetector::default();
     let mut recording: Option<ActiveRecording> = None;
     let mut observed_microphone_apps = Vec::new();
+    let mut window_candidate: Option<MeetingCandidate> = None;
+    let mut window_check_at = Instant::now();
     let mut prune_at = Instant::now();
     tracing::info!("GPUI meeting watcher started");
 
@@ -1171,6 +1194,7 @@ fn controller_loop(
                     title: "Meeting".into(),
                     source: MeetingSource::Manual,
                     app: None,
+                    window_app: None,
                 }),
                 MeetingRequest::Stop => ControllerCommand::Stop,
             });
@@ -1184,7 +1208,7 @@ fn controller_loop(
                     let worker_title = title.clone();
                     let worker_project_root = project_root.clone();
                     let hint = meeting::DetailsHint {
-                        app: candidate.app,
+                        app: candidate.app.or(candidate.window_app),
                         platform: match candidate.source {
                             MeetingSource::Manual | MeetingSource::BrowserCall => None,
                             source => Some(source.label().to_string()),
@@ -1203,6 +1227,9 @@ fn controller_loop(
                     recording = Some(ActiveRecording {
                         app: candidate.app,
                         app_seen_at: Instant::now(),
+                        window_app: candidate.window_app,
+                        window_seen_at: Instant::now(),
+                        window_checked_at: Instant::now(),
                         title,
                         stop,
                         started,
@@ -1271,6 +1298,23 @@ fn controller_loop(
             }
         }
 
+        // A call found by its window stops once no window or tab shows it any more.
+        if let Some(active) = &mut recording
+            && let Some(app) = active.window_app
+            && active.reported_started
+            && !active.stop.load(Ordering::Relaxed)
+            && active.window_checked_at.elapsed() >= CALL_WINDOW_RECHECK
+        {
+            active.window_checked_at = Instant::now();
+            if crate::meeting_context::call_still_open(app) != Some(false) {
+                active.window_seen_at = Instant::now();
+            } else if active.window_seen_at.elapsed() >= CALL_ENDED_AFTER {
+                tracing::info!(app, "call window closed; finishing meeting notes");
+                active.stop.store(true, Ordering::Relaxed);
+                let _ = events.send(ControllerEvent::Transcribing);
+            }
+        }
+
         if recording.is_none() && !crate::app_settings::meeting_detection_enabled() {
             detector.observe(None);
         } else if recording.is_none() {
@@ -1304,8 +1348,30 @@ fn controller_loop(
             } else {
                 ContextSnapshot::default()
             };
-            let candidate = application
+            let mut candidate = application
                 .and_then(|application| candidate_from_microphone(&application, &context));
+            // A call joined muted (Meet in a browser) holds no microphone; its window shows it.
+            if Instant::now() >= window_check_at {
+                window_candidate = crate::meeting_context::open_calls()
+                    .first()
+                    .map(candidate_from_open_call);
+                window_check_at = Instant::now() + CALL_WINDOW_CHECK;
+            }
+            match &mut candidate {
+                None => candidate = window_candidate.clone(),
+                // A browser call gets its name from the window when one shows it: that name
+                // leaves out the browser, its profile and its recording notices.
+                Some(found) => {
+                    if let Some(window) = &window_candidate
+                        && (found.source == MeetingSource::BrowserCall
+                            || found.app == window.window_app)
+                    {
+                        let app = found.app;
+                        *found = window.clone();
+                        found.app = app;
+                    }
+                }
+            }
             if let Some(candidate) = detector.observe(candidate) {
                 tracing::info!(
                     source = candidate.source.label(),
@@ -1390,12 +1456,46 @@ fn popup_options(cx: &App, height: f32) -> WindowOptions {
     }
 }
 
+/// Where the "take notes" bar sits: centred at the bottom of the main screen, just
+/// above the Dock and the dictation indicator, like the indicator's own pop-ups.
+fn offer_options(cx: &App) -> WindowOptions {
+    let window_size = size(px(OFFER_WIDTH), px(OFFER_HEIGHT));
+    // Space the Dock takes at the bottom, from the main screen's visible frame.
+    let dock = objc2::MainThreadMarker::new()
+        .and_then(|mtm| objc2_app_kit::NSScreen::screens(mtm).iter().next())
+        .map_or(0.0, |screen| {
+            (screen.visibleFrame().origin.y - screen.frame().origin.y).max(0.0) as f32
+        });
+    let (display_id, bounds) = cx.primary_display().map_or_else(
+        || (None, Bounds::centered(None, window_size, cx)),
+        |display| {
+            let screen = display.bounds();
+            let origin = point(
+                screen.origin.x + (screen.size.width - px(OFFER_WIDTH)) / 2.0,
+                screen.origin.y + screen.size.height - px(dock + OFFER_BOTTOM_GAP + OFFER_HEIGHT),
+            );
+            (
+                Some(display.id()),
+                Bounds {
+                    origin,
+                    size: window_size,
+                },
+            )
+        },
+    );
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        display_id,
+        ..popup_options(cx, OFFER_HEIGHT)
+    }
+}
+
 fn open_offer(
     candidate: MeetingCandidate,
     commands: SyncSender<ControllerCommand>,
     cx: &mut App,
 ) -> gpui::Result<WindowHandle<MeetingOffer>> {
-    cx.open_window(popup_options(cx, WINDOW_HEIGHT), |_, cx| {
+    cx.open_window(offer_options(cx), |_, cx| {
         cx.new(|_| MeetingOffer {
             candidate,
             commands,
@@ -1527,98 +1627,94 @@ impl Render for MeetingOffer {
     fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         use crate::desktop_ui::Glyph;
         crate::desktop_ui::apply_theme(crate::app_settings::color_theme(), window.appearance());
-        let dismiss = self.commands.clone();
+        let close = self.commands.clone();
         let record = self.commands.clone();
         let candidate = self.candidate.clone();
         let is_preview = candidate.key == "preview";
-        // One left edge for the label, title and text (beside the icon tile), and the
-        // buttons on their own row with the same 16 pt margin as the top.
+        let platform = self.candidate.source.label();
+        let heading = if self.candidate.title == platform
+            || self.candidate.title.starts_with(&format!("{platform} "))
+        {
+            self.candidate.title.clone()
+        } else {
+            format!("{platform} · {}", self.candidate.title)
+        };
+        // One opaque bar: what was found and the two choices, like the dictation pill.
         div()
-            .flex()
-            .flex_col()
             .size_full()
-            .p(px(16.0))
+            .flex()
+            .items_center()
+            .gap(px(12.0))
+            .pl(px(12.0))
+            .pr(px(10.0))
             .bg(rgb(0x1f1f22))
             .border_1()
             .border_color(rgb(0x34343b))
-            .rounded(px(16.0))
+            .rounded_full()
             .shadow_lg()
             .child(
                 div()
+                    .size(px(36.0))
+                    .flex_none()
                     .flex()
-                    .items_start()
-                    .gap(px(12.0))
-                    .child(
-                        div()
-                            .size(px(34.0))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(10.0))
-                            .bg(rgb(0x2c2c31))
-                            .child(crate::desktop_ui::glyph(Glyph::Mic, 17.0, 0xd1d1d6)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .line_height(px(14.0))
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .text_color(rgb(0x98989d))
-                                    .child(format!(
-                                        "Meeting detected · {}",
-                                        self.candidate.source.label()
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .mt(px(2.0))
-                                    .overflow_x_hidden()
-                                    .truncate()
-                                    .text_size(px(15.0))
-                                    .line_height(px(20.0))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(rgb(0xf5f5f7))
-                                    .child(self.candidate.title.clone()),
-                            )
-                            .child(
-                                div()
-                                    .mt(px(6.0))
-                                    .text_size(px(12.0))
-                                    .line_height(px(16.0))
-                                    .text_color(rgb(0xa1a1a6))
-                                    .child("Take private notes on this Mac. Let others know you're recording."),
-                            ),
-                    ),
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(rgb(0x2c2c31))
+                    .child(crate::desktop_ui::glyph(Glyph::People, 17.0, 0xd1d1d6)),
             )
             .child(
                 div()
-                    .mt_auto()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .overflow_x_hidden()
+                            .truncate()
+                            .text_size(px(13.5))
+                            .line_height(px(18.0))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(rgb(0xf5f5f7))
+                            .child(heading),
+                    )
+                    .child(
+                        div()
+                            .overflow_x_hidden()
+                            .truncate()
+                            .text_size(px(11.5))
+                            .line_height(px(15.0))
+                            .text_color(rgb(0xa1a1a6))
+                            .child("Notes stay on this Mac. Let others know you're recording."),
+                    ),
+            )
+            .child(primary_button("record", "Take notes", move |window| {
+                let command = if is_preview {
+                    ControllerCommand::Dismiss
+                } else {
+                    ControllerCommand::Record(candidate.clone())
+                };
+                if record.try_send(command).is_ok() {
+                    window.remove_window();
+                }
+            }))
+            .child(
+                div()
+                    .id("close-offer")
+                    .size(px(24.0))
+                    .flex_none()
                     .flex()
                     .items_center()
-                    .justify_end()
-                    .gap(px(8.0))
-                    .child(secondary_button("not-now", "Not now", move |window| {
-                        if dismiss.try_send(ControllerCommand::Dismiss).is_ok() {
+                    .justify_center()
+                    .rounded_full()
+                    .hover(|style| style.bg(rgb(0x2c2c31)))
+                    .child(crate::desktop_ui::glyph(Glyph::Close, 11.0, 0x98989d))
+                    .on_click(move |_, window, _| {
+                        if close.try_send(ControllerCommand::Dismiss).is_ok() {
                             window.remove_window();
                         }
-                    }))
-                    .child(primary_button("record", "Take notes", move |window| {
-                        let command = if is_preview {
-                            ControllerCommand::Dismiss
-                        } else {
-                            ControllerCommand::Record(candidate.clone())
-                        };
-                        if record.try_send(command).is_ok() {
-                            window.remove_window();
-                        }
-                    })),
+                    }),
             )
     }
 }

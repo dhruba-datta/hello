@@ -249,12 +249,121 @@ fn end_sentence(text: &str) -> String {
     let Some(last) = text.chars().next_back() else {
         return text.to_string();
     };
-    if is_bangla(last) {
+    let text = if is_bangla(last) {
         format!("{text}\u{0964}")
     } else if last.is_alphanumeric() {
         format!("{text}.")
     } else {
         text.to_string()
+    };
+    mark_question(&text)
+}
+
+/// Ends the last sentence with "?" instead of "." when it is clearly an English question.
+/// Speech models often leave the mark out when the voice doesn't rise.
+pub fn mark_question(text: &str) -> String {
+    let Some(body) = text.strip_suffix('.').filter(|body| !body.ends_with('.')) else {
+        return text.to_string();
+    };
+    let start = body
+        .rfind(|character| is_sentence_end(character) || character == '\u{0964}')
+        .map_or(0, |index| {
+            index + body[index..].chars().next().map_or(1, char::len_utf8)
+        });
+    if is_question(&body[start..]) {
+        format!("{body}?")
+    } else {
+        text.to_string()
+    }
+}
+
+/// Whether one sentence asks something, from how it starts ("is there", "how many boxes
+/// do", "can you") or ends ("what do you think"). Unsure means no: "When I get home, call
+/// me", "What I want is a table" and "Do the design first" are not questions.
+fn is_question(sentence: &str) -> bool {
+    const OPENERS: &[&str] = &[
+        "so", "and", "also", "ok", "okay", "but", "or", "well", "then", "now", "hey", "like",
+    ];
+    const ASKING: &[&str] = &[
+        "what", "how", "when", "where", "who", "which", "whose", "whom",
+    ];
+    const HELPERS: &[&str] = &[
+        "do", "does", "did", "is", "are", "was", "were", "am", "can", "could", "should", "will",
+        "would", "have", "has",
+    ];
+    const PEOPLE: &[&str] = &["i", "you", "we", "they"];
+    const SUBJECTS: &[&str] = &[
+        "i",
+        "you",
+        "we",
+        "they",
+        "he",
+        "she",
+        "it",
+        "this",
+        "that",
+        "these",
+        "those",
+        "there",
+        "the",
+        "my",
+        "your",
+        "our",
+        "his",
+        "her",
+        "their",
+        "any",
+        "anyone",
+        "everything",
+        "everyone",
+        "someone",
+    ];
+    let spoken: Vec<&str> = sentence
+        .split_whitespace()
+        .map(|word| word.trim_matches(|character: char| !character.is_alphanumeric()))
+        .filter(|word| !word.is_empty())
+        .collect();
+    let opening = spoken
+        .iter()
+        .take_while(|word| OPENERS.contains(&word.to_lowercase().as_str()))
+        .count();
+    let spoken = &spoken[opening..];
+    let words: Vec<String> = spoken.iter().map(|word| word.to_lowercase()).collect();
+    let word = |index: usize| words.get(index).map_or("", String::as_str);
+    if words.len() < 2 {
+        return false;
+    }
+    // "… what do you think", "… what do you think about that".
+    let thinking = ["what", "do", "you", "think"];
+    if let Some(at) = words.windows(4).rposition(|four| four == thinking)
+        && words.len() - at <= 7
+    {
+        return true;
+    }
+    let (first, second) = (word(0), word(1));
+    if first == "why" {
+        return true;
+    }
+    if ASKING.contains(&first) {
+        if matches!(second, "about") && matches!(first, "what" | "how") {
+            return true;
+        }
+        // "Which is why …" continues the sentence before it.
+        if HELPERS.contains(&second) {
+            return first != "which";
+        }
+        // "How many boxes do we have", but not "What I want is" or "How the page is built".
+        return !SUBJECTS.contains(&second) && (2..=3).any(|index| HELPERS.contains(&word(index)));
+    }
+    match first {
+        // "Do the design", "Have it ready" are requests.
+        "do" | "have" => PEOPLE.contains(&second),
+        "is" | "are" | "was" | "were" | "can" | "could" | "should" | "would" | "does" | "did"
+        | "has" => {
+            SUBJECTS.contains(&second) || spoken[1].chars().next().is_some_and(char::is_uppercase)
+        }
+        "will" | "may" | "am" => SUBJECTS.contains(&second),
+        _ => false,
     }
 }
 
@@ -542,6 +651,47 @@ mod tests {
             ..SmartEditing::disabled()
         };
         assert_eq!(apply("see you soon ", only_period), "see you soon.");
+    }
+
+    #[test]
+    fn questions_end_with_a_question_mark() {
+        let options = SmartEditing::default();
+        // From the owner's dictations, which all came out with a full stop.
+        for question in [
+            "What do you think",
+            "Is it live already",
+            "So how many videos have audio but no video",
+            "Do you think we should need that as well",
+            "Why we need payment method",
+            "Can you check if this is also a similar thing or not",
+            "I think that's not needed. What do you think",
+            "I was thinking about a Next.js app what do you think about that",
+            "Will that be fine",
+            "How about Monday",
+            "Is Hello live",
+        ] {
+            assert_eq!(apply(question, options), format!("{question}?"));
+            assert_eq!(
+                apply(&format!("{question}."), options),
+                format!("{question}?")
+            );
+        }
+        for statement in [
+            "When I get home I will call you",
+            "What I want is a table",
+            "Do the design first",
+            "Do not use a white background",
+            "Have it ready by Monday",
+            "Which is why we moved it",
+            "How the page is built matters",
+            "Can",
+            "Will Smith called",
+            "Is it done? I think so",
+        ] {
+            assert_eq!(apply(statement, options), format!("{statement}."));
+        }
+        // Dots that belong together are left alone.
+        assert_eq!(mark_question("What is it..."), "What is it...");
     }
 
     #[test]

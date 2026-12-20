@@ -859,6 +859,9 @@ pub fn listen(
             feedback::play(Tone::DictationStart);
             crate::corrections::refresh_screen_names();
         }
+        if hotkeys.is_recording() {
+            dictation_worker.work_ahead(|from| input.piece_so_far(from))?;
+        }
 
         let mut received_worker_event = false;
         while let Some(event) = dictation_worker.try_recv() {
@@ -1362,6 +1365,7 @@ fn handle_hotkey_action(
             }
             reset_command_recognizer(dictation, recognizer)?;
             worker.prepare_paste();
+            worker.begin_ahead();
             events.dictation(DictationPhase::Started, "")?;
             if let Some(indicator) = indicator {
                 indicator.send(DictationIndicatorEvent::Started);
@@ -1386,21 +1390,25 @@ fn handle_hotkey_action(
             reset_command_recognizer(dictation, recognizer)?;
             emit_engine_state(events, false, worker, mode, device)
         }
-        HotkeyAction::Discard | HotkeyAction::Cancel => end_capture(
-            if matches!(action, HotkeyAction::Cancel) {
-                CaptureEnd::Cancelled
-            } else {
-                CaptureEnd::Discarded
-            },
-            dictation,
-            recognizer,
-            mode,
-            device,
-            events,
-            indicator,
-        ),
+        HotkeyAction::Discard | HotkeyAction::Cancel => {
+            worker.end_ahead();
+            end_capture(
+                if matches!(action, HotkeyAction::Cancel) {
+                    CaptureEnd::Cancelled
+                } else {
+                    CaptureEnd::Discarded
+                },
+                dictation,
+                recognizer,
+                mode,
+                device,
+                events,
+                indicator,
+            )
+        }
         HotkeyAction::ToggleMeeting | HotkeyAction::Transform(_) => Ok(()),
         HotkeyAction::PasteLast | HotkeyAction::PasteMeeting => {
+            worker.end_ahead();
             dictation.cancel()?;
             reset_command_recognizer(dictation, recognizer)?;
             let paste_result = match action {

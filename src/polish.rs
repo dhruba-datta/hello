@@ -23,6 +23,7 @@ use color_eyre::eyre::{Result, bail, eyre};
 use serde::{Deserialize, Serialize};
 
 use crate::context::ContextSnapshot;
+use crate::polish_ahead::Stretch;
 
 /// The model's name as the settings page shows it.
 pub const MODEL_NAME: &str = "Qwen3 4B";
@@ -391,25 +392,38 @@ pub struct Polished {
 }
 
 /// Polish `text`, or `None` when AI polish doesn't apply to it.
-pub fn polish(text: &str, context: &ContextSnapshot) -> Option<Polished> {
+/// `ahead` is what was already polished while the owner was speaking.
+pub fn polish(
+    text: &str,
+    context: &ContextSnapshot,
+    ahead: Option<&crate::polish_ahead::Ahead>,
+) -> Option<Polished> {
     if !wanted(text) {
         return None;
     }
     let words = text.split_whitespace().count();
     let started = Instant::now();
-    let deadline = started + time_allowed(words);
-    let tone = settings().style.tone().unwrap_or_else(|| tone(context));
-    let outcome = wait_until_ready(deadline)
-        .ok_or_else(|| "the AI model was not ready in time".to_string())
-        .and_then(|port| {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            request(port, text, tone, remaining).map_err(|error| {
-                // A helper that stopped answering is restarted for the next dictation.
-                stop_server();
-                error.to_string()
-            })
-        })
-        .and_then(|reply| accept(text, &reply).map_err(str::to_string));
+    let tone = tone_for(context);
+    let early = ahead
+        .and_then(|ahead| ahead.take(text, tone))
+        .and_then(|stretches| {
+            let polished: Option<Vec<String>> = stretches
+                .into_iter()
+                .map(|stretch| match stretch {
+                    Stretch::Done(polished) => Some(polished),
+                    Stretch::Open(spoken) if spoken.split_whitespace().count() < MIN_WORDS => {
+                        Some(capitalized(&spoken))
+                    }
+                    // Refused: the whole dictation is polished again, as without a head
+                    // start.
+                    Stretch::Open(spoken) => polish_text(&spoken, tone)
+                        .inspect_err(|reason| tracing::info!(%reason, "head start not used"))
+                        .ok(),
+                })
+                .collect();
+            polished.map(|polished| joined(&polished))
+        });
+    let outcome = early.map_or_else(|| polish_text(text, tone), Ok);
     let latency_ms = started.elapsed().as_millis() as u64;
     let (text, fallback) = match outcome {
         Ok(polished) => {
@@ -429,6 +443,50 @@ pub fn polish(text: &str, context: &ContextSnapshot) -> Option<Polished> {
             fallback,
         },
     })
+}
+
+/// The polished stretches as one text. A stretch after a finished sentence starts a new one.
+fn joined(stretches: &[String]) -> String {
+    let mut text = String::new();
+    for stretch in stretches {
+        if text.is_empty() {
+            text.push_str(stretch);
+            continue;
+        }
+        let new_sentence = text.ends_with(['.', '!', '?']);
+        text.push(' ');
+        if new_sentence {
+            text.push_str(&capitalized(stretch));
+        } else {
+            text.push_str(stretch);
+        }
+    }
+    text
+}
+
+fn capitalized(text: &str) -> String {
+    let mut characters = text.chars();
+    characters.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(characters).collect()
+    })
+}
+
+/// The tone for text going to the app in `context`.
+pub(crate) fn tone_for(context: &ContextSnapshot) -> &'static str {
+    settings().style.tone().unwrap_or_else(|| tone(context))
+}
+
+/// One run of the model over `text`, checked. The error says why it can't be used.
+pub(crate) fn polish_text(text: &str, tone: &str) -> Result<String, String> {
+    let deadline = Instant::now() + time_allowed(text.split_whitespace().count());
+    let port = wait_until_ready(deadline).ok_or("the AI model was not ready in time")?;
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    let reply = request(port, text, tone, remaining).map_err(|error| {
+        // A helper that stopped answering is restarted for the next dictation.
+        stop_server();
+        error.to_string()
+    })?;
+    accept(text, &reply).map_err(str::to_string)
 }
 
 /// Polish a past dictation again, at any length, for History's "Polish again". Waits for
@@ -771,7 +829,7 @@ fn bangla_chars(text: &str) -> usize {
 }
 
 /// The polished text if it still looks like a clean-up of what was said, else why not.
-fn accept(spoken: &str, polished: &str) -> Result<String, &'static str> {
+pub(crate) fn accept(spoken: &str, polished: &str) -> Result<String, &'static str> {
     if polished.is_empty() {
         return Err("the AI model returned nothing");
     }
@@ -801,7 +859,164 @@ fn accept(spoken: &str, polished: &str) -> Result<String, &'static str> {
     {
         return Err("the AI model answered instead of cleaning");
     }
+    if loses_a_negation(&spoken_lower, &lower) {
+        return Err("the AI model dropped a \"not\"");
+    }
+    if undoes_a_correction(&spoken_lower, &lower) {
+        return Err("the AI model kept the words you corrected");
+    }
     Ok(polished.to_string())
+}
+
+/// English words in order, lower case, with apostrophes kept ("don't").
+fn plain_words(lower: &str) -> Vec<String> {
+    lower
+        .replace('\u{2019}', "'")
+        .split(|character: char| !(character.is_alphanumeric() || character == '\''))
+        .map(|word| word.trim_matches('\'').to_string())
+        .filter(|word| !word.is_empty())
+        .collect()
+}
+
+/// Whether the clean-up has fewer negations than were said. Saying the same one twice
+/// ("it won't it won't") counts once, "or not" at the end of a question is optional, and
+/// so is the "not" of a correction ("videos, sorry, not videos, photos").
+fn loses_a_negation(spoken: &str, polished: &str) -> bool {
+    fn is_negation(word: &str) -> bool {
+        matches!(
+            word,
+            "not" | "never" | "cannot" | "nothing" | "nobody" | "none"
+        ) || word.ends_with("n't")
+    }
+    let spoken = plain_words(spoken);
+    let mut said: Vec<&str> = Vec::new();
+    for (index, word) in spoken.iter().enumerate() {
+        let before = &spoken[index.saturating_sub(3)..index];
+        let restarted = before.contains(word);
+        let correcting = before
+            .iter()
+            .rev()
+            .take(2)
+            .any(|word| matches!(word.as_str(), "sorry" | "wait" | "no"));
+        if !is_negation(word) || restarted || correcting || (index > 0 && spoken[index - 1] == "or")
+        {
+            continue;
+        }
+        let next = spoken.get(index + 1).map_or("", String::as_str);
+        if !said.contains(&next) {
+            said.push(next);
+        }
+    }
+    let kept = plain_words(polished)
+        .iter()
+        .filter(|word| is_negation(word) || matches!(word.as_str(), "no" | "without"))
+        .count();
+    kept < said.len()
+}
+
+/// Whether a spoken correction ("my Gmail, I mean GitHub account") lost the corrected word
+/// while the word before it stayed.
+fn undoes_a_correction(spoken: &str, polished: &str) -> bool {
+    /// Words too common to tell what the correction was about.
+    const PLAIN: &[&str] = &[
+        "the",
+        "a",
+        "an",
+        "and",
+        "or",
+        "but",
+        "to",
+        "of",
+        "in",
+        "on",
+        "for",
+        "with",
+        "by",
+        "at",
+        "from",
+        "is",
+        "are",
+        "was",
+        "it",
+        "its",
+        "that",
+        "this",
+        "these",
+        "those",
+        "i",
+        "you",
+        "we",
+        "they",
+        "he",
+        "she",
+        "my",
+        "your",
+        "our",
+        "his",
+        "her",
+        "their",
+        "like",
+        "so",
+        "just",
+        "also",
+        "do",
+        "does",
+        "did",
+        "be",
+        "can",
+        "will",
+        "would",
+        "should",
+        "if",
+        "not",
+        "no",
+        "actually",
+        "basically",
+        "have",
+        "has",
+        "want",
+        "know",
+    ];
+    const CUES: &[&[&str]] = &[&["i", "mean"], &["no", "wait"], &["sorry"]];
+    let spoken = plain_words(spoken);
+    let polished = plain_words(polished);
+    // The same word in another form ("need" for "needed") still counts as kept.
+    let kept = |word: &str| {
+        let stem: String = word
+            .chars()
+            .take(word.chars().count().clamp(4, 6))
+            .collect();
+        polished
+            .iter()
+            .any(|other| other == word || (stem.chars().count() >= 4 && other.starts_with(&stem)))
+    };
+    let telling = |word: &&String| !PLAIN.contains(&word.as_str()) && word.chars().count() >= 3;
+    CUES.iter().any(|cue| {
+        (0..spoken.len().saturating_sub(cue.len())).any(|at| {
+            if !spoken[at..at + cue.len()].iter().eq(cue.iter()) {
+                return false;
+            }
+            let start = at.saturating_sub(5);
+            let next = &spoken[at + cue.len()..];
+            let next = &next[..next.len().min(5)];
+            // "I mean" is mostly a filler. It corrects when a word is said again after it:
+            // "Gmail account, I mean GitHub account".
+            let repeated = |word: &&String| telling(word) && spoken[start..at].contains(word);
+            if *cue == ["i", "mean"] && !next.iter().any(|word| repeated(&word)) {
+                return false;
+            }
+            let after = next
+                .iter()
+                .take(4)
+                .find(|word| telling(word) && !repeated(word));
+            let before = spoken[..at]
+                .iter()
+                .rev()
+                .take(4)
+                .any(|word| telling(&word) && kept(word) && Some(word) != after);
+            before && after.is_some_and(|word| !kept(word))
+        })
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1160,6 +1375,15 @@ mod tests {
     /// lost. Checks the helper that would be bundled (HELLO_POLISH_SERVER, or the local
     /// static build) when one is on this Mac.
     #[test]
+    fn a_stretch_after_a_finished_sentence_starts_with_a_capital() {
+        let stretches = ["It looks good.", "what I want is", "two buttons."].map(String::from);
+        assert_eq!(
+            joined(&stretches),
+            "It looks good. What I want is two buttons."
+        );
+    }
+
+    #[test]
     fn helper_accepts_the_copy_ahead_options() {
         let helper = std::env::var_os("HELLO_POLISH_SERVER")
             .map(PathBuf::from)
@@ -1228,6 +1452,110 @@ mod tests {
         );
         let long = "word ".repeat(40);
         assert!(accept("a short thing said here", &long).is_err());
+    }
+
+    #[test]
+    fn a_dropped_not_falls_back() {
+        // The owner's dictations of 14 to 20 December 2026.
+        let spoken = "The new model does not have any certificate yet. So that's already been not been there.";
+        assert!(
+            accept(
+                spoken,
+                "The new model does not have any certificate yet. So, that's already been there."
+            )
+            .is_err()
+        );
+        for (spoken, polished) in [
+            (
+                "Do I need a confirmation or that's not needed? I think that's not needed.",
+                "Do I need a confirmation? I think that's not needed.",
+            ),
+            (
+                "My main worry is will it fit into the page or not.",
+                "My main worry is whether it will fit into the page.",
+            ),
+            (
+                "It don't it don't work any more.",
+                "It doesn't work any more.",
+            ),
+            ("We do not have any boxes left.", "We have no boxes left."),
+        ] {
+            assert_eq!(accept(spoken, polished), Ok(polished.into()));
+        }
+    }
+
+    #[test]
+    fn keeping_the_corrected_word_falls_back() {
+        let spoken = "Do I invite by his personal Gmail account I mean GitHub account or on the company email";
+        assert!(
+            accept(
+                spoken,
+                "Do I invite by his personal Gmail account or on the company email?"
+            )
+            .is_err()
+        );
+        assert!(
+            accept(
+                spoken,
+                "Do I invite by his personal GitHub account or on the company email?"
+            )
+            .is_ok()
+        );
+        // "sorry, not …" is a correction that was made, and "I mean" here is a filler.
+        assert!(
+            accept(
+                "I want to create videos sorry not videos create photos and posters for it",
+                "I want to create photos and posters for it."
+            )
+            .is_ok()
+        );
+        assert!(
+            accept(
+                "Provide solutions I guess I mean for now like I want to launch some products",
+                "Provide solutions, I guess. I want to launch some products."
+            )
+            .is_ok()
+        );
+        assert!(
+            accept(
+                "Can you check the login page? Also I mean fix the typo in the header.",
+                "Can you check the login page? Also, fix the typo in the header."
+            )
+            .is_ok()
+        );
+        assert!(
+            accept(
+                "Let's meet Tuesday at 3, no wait, Wednesday at 4.",
+                "Let's meet Wednesday at 4."
+            )
+            .is_ok()
+        );
+    }
+
+    /// Runs the safety checks over saved dictations (`HELLO_POLISH_HISTORY`, a copy of
+    /// history.json) and prints the ones they would now refuse.
+    #[test]
+    #[ignore]
+    fn reports_saved_dictations_the_checks_refuse() {
+        let path = std::env::var("HELLO_POLISH_HISTORY").expect("HELLO_POLISH_HISTORY");
+        let history: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        let (mut total, mut refused) = (0, 0);
+        for entry in history["entries"].as_array().unwrap() {
+            let (Some(raw), Some(text)) =
+                (entry["raw_text"].as_str(), entry["final_text"].as_str())
+            else {
+                continue;
+            };
+            if entry["processing"].is_null() {
+                continue;
+            }
+            total += 1;
+            if let Err(reason) = accept(raw, text) {
+                refused += 1;
+                println!("{} {reason}\n  said: {raw}\n  got:  {text}", entry["id"]);
+            }
+        }
+        println!("{refused} of {total} refused");
     }
 
     #[test]
@@ -1410,7 +1738,7 @@ mod tests {
         ];
         for (application, text) in samples {
             let started = Instant::now();
-            let polished = polish(text, &context(application)).and_then(|result| result.text);
+            let polished = polish(text, &context(application), None).and_then(|result| result.text);
             println!(
                 "{application} {} ms\n  in:  {text}\n  out: {polished:?}",
                 started.elapsed().as_millis()

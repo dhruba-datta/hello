@@ -49,6 +49,10 @@ pub struct MeetingSpeaker {
     /// True when the name came from a remembered voice, not the user.
     #[serde(default)]
     pub recognized: bool,
+    /// True when the name was taken from the call window (the only other person
+    /// there); it isn't remembered as a voice until the user confirms it.
+    #[serde(default)]
+    pub from_call: bool,
     pub talk_ms: u64,
     pub centroid: Vec<f32>,
 }
@@ -362,6 +366,23 @@ pub fn recognize(table: &mut SpeakerTable, voices: &[Voice]) {
     }
 }
 
+/// Names the one voice heard on the call when the call window showed exactly one
+/// other person. Returns whether a name was given.
+pub fn name_from_call(table: &mut SpeakerTable, participants: &[String]) -> bool {
+    let [only] = participants else {
+        return false;
+    };
+    let [speaker] = table.speakers.as_mut_slice() else {
+        return false;
+    };
+    if speaker.name.is_some() {
+        return false;
+    }
+    speaker.name = Some(only.clone());
+    speaker.from_call = true;
+    true
+}
+
 /// Gives a meeting speaker a name and remembers the voice for next time.
 pub fn name_speaker(directory: &Path, speaker_id: u32, name: &str) -> Result<()> {
     let mut table =
@@ -372,6 +393,7 @@ pub fn name_speaker(directory: &Path, speaker_id: u32, name: &str) -> Result<()>
         .iter_mut()
         .find(|speaker| speaker.id == speaker_id)
         .ok_or_else(|| eyre!("that speaker is not in this meeting"))?;
+    speaker.from_call = false;
     if name.is_empty() {
         speaker.name = None;
         speaker.recognized = false;
@@ -751,6 +773,27 @@ mod tests {
         assert_eq!(table.speakers[0].name.as_deref(), Some("Rahim"));
         assert!(table.speakers[0].recognized);
         assert_eq!(table.speakers[1].name, None);
+    }
+
+    #[test]
+    fn names_the_only_other_voice_from_the_call() {
+        let speaker = MeetingSpeaker {
+            id: 1,
+            ..MeetingSpeaker::default()
+        };
+        let mut table = SpeakerTable {
+            speakers: vec![speaker.clone()],
+            error: None,
+        };
+        assert!(!name_from_call(&mut table, &["A".into(), "B".into()]));
+        assert!(name_from_call(&mut table, &["Karim Ahmed".into()]));
+        assert_eq!(table.speakers[0].name.as_deref(), Some("Karim Ahmed"));
+        assert!(table.speakers[0].from_call);
+        let mut two = SpeakerTable {
+            speakers: vec![speaker.clone(), MeetingSpeaker { id: 2, ..speaker }],
+            error: None,
+        };
+        assert!(!name_from_call(&mut two, &["Karim Ahmed".into()]));
     }
 
     #[test]

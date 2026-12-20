@@ -49,6 +49,11 @@ unsafe extern "C" {
     fn AXValueCreate(value_type: u32, value: *const c_void) -> CfTypeRef;
     fn AXValueGetValue(value: CfTypeRef, value_type: u32, value: *mut c_void) -> bool;
     fn AXUIElementGetPid(element: AxUiElementRef, pid: *mut i32) -> i32;
+    fn AXUIElementSetAttributeValue(
+        element: AxUiElementRef,
+        attribute: CfStringRef,
+        value: CfTypeRef,
+    ) -> i32;
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
@@ -76,6 +81,7 @@ unsafe extern "C" {
     fn CFHash(value: CfTypeRef) -> usize;
     fn CFNumberGetTypeID() -> usize;
     fn CFNumberGetValue(number: CfTypeRef, number_type: isize, value: *mut c_void) -> bool;
+    static kCFBooleanTrue: CfTypeRef;
 }
 
 /// `kCFNumberSInt64Type`.
@@ -350,6 +356,88 @@ pub fn visible_text(pid: i32) -> Vec<String> {
                 children(&element)
                     .into_iter()
                     .map(|child| (child, depth + 1)),
+            );
+        }
+    }
+    texts
+}
+
+/// The text of a call's web page as (role, text): static text, and button and heading
+/// labels, from the app's window whose title starts with `title_prefix` (case ignored).
+/// Chromium browsers build their page tree for Accessibility only when asked, so
+/// this asks first (`AXManualAccessibility`, which changes nothing on screen).
+pub fn call_page_text(pid: i32, title_prefix: &str) -> Vec<(String, String)> {
+    const MAX_NODES: usize = 4_000;
+    const MAX_DEPTH: usize = 40;
+    enable_page_accessibility(pid);
+    let Ok(windows) = application_windows(pid) else {
+        return Vec::new();
+    };
+    call_page_text_in(windows, title_prefix, MAX_NODES, MAX_DEPTH)
+}
+
+/// Asks a Chromium browser to build its page tree for Accessibility
+/// (`AXManualAccessibility`); it changes nothing on screen.
+pub fn enable_page_accessibility(pid: i32) {
+    if let Ok(application) = bounded_element(
+        // SAFETY: The create API returns a retained Core Foundation object.
+        unsafe { AXUIElementCreateApplication(pid) },
+        "could not inspect the application",
+        "could not bound communication with the application",
+    ) && let Ok(attribute) = cf_string_literal(c"AXManualAccessibility")
+    {
+        let attribute = CfObject(attribute);
+        // SAFETY: Both values are live Core Foundation objects; failure is harmless.
+        unsafe { AXUIElementSetAttributeValue(application.0, attribute.0, kCFBooleanTrue) };
+    }
+}
+
+fn call_page_text_in(
+    windows: Vec<CfObject>,
+    title_prefix: &str,
+    max_nodes: usize,
+    max_depth: usize,
+) -> Vec<(String, String)> {
+    let prefix = title_prefix.to_lowercase();
+    let Some(window) = windows.into_iter().find(|window| {
+        optional_string(window, c"AXTitle")
+            .is_some_and(|title| title.to_lowercase().starts_with(&prefix))
+    }) else {
+        return Vec::new();
+    };
+    let mut texts = Vec::new();
+    let mut queue: std::collections::VecDeque<(CfObject, usize, bool)> = children(&window)
+        .into_iter()
+        .map(|child| (child, 1, false))
+        .collect();
+    let mut visited = 0;
+    while let Some((element, depth, in_page)) = queue.pop_front() {
+        visited += 1;
+        if visited > max_nodes {
+            break;
+        }
+        let role = optional_string(&element, c"AXRole").unwrap_or_default();
+        let in_page = in_page || role == "AXWebArea";
+        if in_page {
+            let attributes: &[&std::ffi::CStr] = match role.as_str() {
+                "AXStaticText" => &[c"AXValue"],
+                "AXButton" | "AXHeading" => &[c"AXTitle", c"AXDescription"],
+                _ => &[],
+            };
+            for attribute in attributes {
+                if let Some(text) = optional_string(&element, attribute)
+                    && !text.is_empty()
+                    && text.len() <= 200
+                {
+                    texts.push((role.clone(), text));
+                }
+            }
+        }
+        if depth < max_depth && !matches!(role.as_str(), "AXTextField" | "AXTextArea") {
+            queue.extend(
+                children(&element)
+                    .into_iter()
+                    .map(|child| (child, depth + 1, in_page)),
             );
         }
     }

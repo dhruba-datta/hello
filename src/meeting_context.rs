@@ -12,6 +12,7 @@ use crate::calendar::{self, CalendarEvent};
 use crate::microphone_activity::{self, ActiveMicrophoneApplication};
 
 pub const DETAILS_FILE: &str = "details.json";
+const MAX_PARTICIPANTS: usize = 30;
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default)]
@@ -29,6 +30,8 @@ pub struct MeetingDetails {
     pub calendar: Option<CalendarEvent>,
     /// The name used for "You" in the transcript.
     pub you: Option<String>,
+    /// Other people's names seen in the call window (Google Meet), for naming speakers.
+    pub participants: Vec<String>,
     pub updated_at_ms: u64,
 }
 
@@ -56,6 +59,16 @@ impl MeetingDetails {
         keep(&mut self.url, newer.url);
         keep(&mut self.calendar, newer.calendar);
         keep(&mut self.you, newer.you);
+        for name in newer.participants {
+            if self.participants.len() < MAX_PARTICIPANTS
+                && !self
+                    .participants
+                    .iter()
+                    .any(|known| known.eq_ignore_ascii_case(&name))
+            {
+                self.participants.push(name);
+            }
+        }
         self.updated_at_ms = newer.updated_at_ms.max(self.updated_at_ms);
     }
 
@@ -112,6 +125,20 @@ pub fn gather(app: Option<&str>, platform: Option<&str>, read_tabs: bool) -> Mee
         .min_by_key(ActiveMicrophoneApplication::detection_priority);
     if let Some(call_app) = &call_app {
         describe_app(call_app, read_tabs, &mut details);
+    } else if let Some(call) = open_calls()
+        .into_iter()
+        .find(|call| app.is_none_or(|app| call.bundle == app))
+    {
+        // Joined muted in a browser: the call holds no microphone, but its window shows.
+        describe_open_call(&call, read_tabs, &mut details);
+    }
+    if details.platform.as_deref() == Some("Google Meet")
+        && let Some(bundle) = details.bundle_id.as_deref()
+        && let Some((pid, _)) = main_application(bundle)
+    {
+        let texts = crate::accessibility::call_page_text(pid, "meet - ");
+        details.participants =
+            meet_participants(&texts, details.you.as_deref(), details.title.as_deref());
     }
     if crate::app_settings::meeting_calendar_enabled() {
         let hints: Vec<String> = [
@@ -156,7 +183,7 @@ fn describe_app(
         let profiles = browser_profiles(bundle);
         let windows = crate::accessibility::window_labels(pid);
         let tabs = if read_tabs {
-            call_tabs(bundle)
+            call_tabs(bundle).unwrap_or_default()
         } else {
             Vec::new()
         };
@@ -211,6 +238,226 @@ fn describe_app(
     }
 }
 
+/// Browsers and call apps whose windows can show a call.
+const CALL_WINDOW_APPS: [&str; 10] = [
+    "com.google.Chrome",
+    "com.brave.Browser",
+    "com.microsoft.edgemac",
+    "company.thebrowser.Browser",
+    "com.vivaldi.Vivaldi",
+    "com.operasoftware.Opera",
+    "com.apple.Safari",
+    "us.zoom.xos",
+    "com.microsoft.teams2",
+    "com.tinyspeck.slackmacgap",
+];
+
+/// A call shown in a browser or call app window, found from window titles alone.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OpenCall {
+    pub bundle: &'static str,
+    pub app: String,
+    pub platform: &'static str,
+    pub window_title: String,
+    /// The call's name without the app, browser and recording notices.
+    pub title: Option<String>,
+}
+
+/// Calls open on screen now. Only window titles are read (Accessibility), so this is
+/// cheap and asks for nothing new; a browser shows its front tab's title per window.
+pub fn open_calls() -> Vec<OpenCall> {
+    let mut calls = Vec::new();
+    for bundle in CALL_WINDOW_APPS {
+        let Some((pid, app)) = main_application(bundle) else {
+            continue;
+        };
+        for window_title in crate::accessibility::window_titles(pid) {
+            let window_title = without_direction_marks(&window_title);
+            if let Some(platform) = call_window_platform(bundle, &window_title) {
+                calls.push(OpenCall {
+                    bundle,
+                    app: app.clone(),
+                    platform,
+                    title: call_title(&window_title, &[], &app),
+                    window_title,
+                });
+            }
+        }
+    }
+    calls
+}
+
+/// Whether a call found by `open_calls` is still open: Some(false) once the app has
+/// quit or no window or tab shows a call; None when that can't be told.
+pub fn call_still_open(bundle: &str) -> Option<bool> {
+    let Some((pid, _)) = main_application(bundle) else {
+        return Some(false);
+    };
+    if crate::accessibility::window_titles(pid)
+        .iter()
+        .any(|title| call_window_platform(bundle, title).is_some())
+    {
+        return Some(true);
+    }
+    if !is_browser_bundle(bundle) {
+        return Some(false);
+    }
+    // The call may sit in a tab behind another one.
+    call_tabs(bundle).map(|tabs| !tabs.is_empty())
+}
+
+fn is_browser_bundle(bundle: &str) -> bool {
+    CALL_WINDOW_APPS[..7].contains(&bundle)
+}
+
+/// The call platform a window title shows, if it is a call (not a landing page or chat).
+pub fn call_window_platform(bundle: &str, title: &str) -> Option<&'static str> {
+    let lower = title.to_lowercase();
+    if is_browser_bundle(bundle) {
+        // Meet's call tabs are titled "Meet - <name or code>"; its home page is "Google Meet".
+        if lower.starts_with("meet - ") || lower.starts_with("meet – ") {
+            return Some("Google Meet");
+        }
+        if lower.contains("zoom meeting") || lower.contains("zoom webinar") {
+            return Some("Zoom");
+        }
+        if lower.contains("microsoft teams")
+            && (lower.contains("meeting") || lower.starts_with("call with"))
+        {
+            return Some("Microsoft Teams");
+        }
+        if lower.contains("huddle") && lower.contains("slack") {
+            return Some("Slack Huddle");
+        }
+        return None;
+    }
+    match bundle {
+        "us.zoom.xos" if lower.contains("zoom meeting") || lower.contains("zoom webinar") => {
+            Some("Zoom")
+        }
+        "com.microsoft.teams2" if lower.contains("meeting") || lower.starts_with("call with") => {
+            Some("Microsoft Teams")
+        }
+        "com.tinyspeck.slackmacgap" if lower.contains("huddle") => Some("Slack Huddle"),
+        _ => None,
+    }
+}
+
+fn describe_open_call(call: &OpenCall, read_tabs: bool, details: &mut MeetingDetails) {
+    details.app = Some(call.app.clone());
+    details.bundle_id = Some(call.bundle.to_string());
+    details.platform = Some(call.platform.to_string());
+    details.window_title = Some(call.window_title.clone());
+    details.meeting_code = meeting_code(&call.window_title);
+    if !is_browser_bundle(call.bundle) {
+        details.title = call.title.clone();
+        return;
+    }
+    let profiles = browser_profiles(call.bundle);
+    if read_tabs && let Some((url, title)) = call_tabs(call.bundle).unwrap_or_default().first() {
+        details.url = Some(url.clone());
+        details.meeting_code = meeting_code(url).or(details.meeting_code.take());
+        apply_call_title(details, title, &profiles, &call.app);
+    }
+    if details.title.is_none() {
+        apply_call_title(details, &call.window_title, &profiles, &call.app);
+    }
+    let profile = profiles
+        .iter()
+        .find(|profile| title_ends_with_profile(&call.window_title, &profile.name))
+        .cloned()
+        .or_else(|| (profiles.len() == 1).then(|| profiles[0].clone()));
+    if let Some(profile) = profile {
+        details.account = profile.email.clone().or(profile.full_name.clone());
+        details.browser_profile = Some(profile.name);
+    } else if let Some(part) = call.window_title.rsplit(" - ").next() {
+        // The browser's own profile list can't always be read; its window still names it.
+        let owner = objc2_foundation::NSFullUserName().to_string();
+        details.browser_profile = profile_in_title(part, &owner).map(str::to_string);
+    }
+}
+
+fn title_ends_with_profile(title: &str, profile: &str) -> bool {
+    let (title, profile) = (title.to_lowercase(), profile.to_lowercase());
+    title.ends_with(&format!(" - {profile}")) || title.ends_with(&format!("({profile})"))
+}
+
+/// Names of the other people in a Google Meet call, picked from the text of its page:
+/// the name on each video tile, and "<name> is presenting". Interface text is lower
+/// case after its first word ("Meeting details"), so names are text whose every word
+/// starts with a capital (or is in a script without capitals, such as Bangla).
+pub fn meet_participants(
+    texts: &[(String, String)],
+    you: Option<&str>,
+    title: Option<&str>,
+) -> Vec<String> {
+    const NOT_NAMES: [&str; 26] = [
+        "you",
+        "me",
+        "meet",
+        "google meet",
+        "meeting",
+        "chat",
+        "people",
+        "everyone",
+        "activities",
+        "info",
+        "captions",
+        "present",
+        "presenting",
+        "presentation",
+        "reactions",
+        "others",
+        "host",
+        "host controls",
+        "join",
+        "leave",
+        "mute",
+        "unmute",
+        "pinned",
+        "gemini",
+        "google",
+        "meeting details",
+    ];
+    let mut names: Vec<String> = Vec::new();
+    for (role, text) in texts {
+        let text = without_direction_marks(text);
+        // Tile names are plain text; a button only names someone as "<name> is presenting".
+        let candidate = match text.strip_suffix(" is presenting") {
+            Some(name) => name,
+            None if role == "AXStaticText" => text.split(" (").next().unwrap_or(&text),
+            None => continue,
+        }
+        .trim();
+        let words: Vec<&str> = candidate.split_whitespace().collect();
+        let length = candidate.chars().count();
+        let lower = candidate.to_lowercase();
+        let looks_like_name = (2..=40).contains(&length)
+            && (1..=4).contains(&words.len())
+            && !candidate.chars().any(|character| {
+                character.is_ascii_digit() || "@:/|.?!,;()[]{}#*+=<>\"".contains(character)
+            })
+            // "AM" next to the clock, or a tile's initials.
+            && !(words.len() == 1 && candidate.chars().all(|character| character.is_uppercase()))
+            && words.iter().all(|word| {
+                word.chars().next().is_some_and(|first| {
+                    first.is_uppercase() || (first.is_alphabetic() && !first.is_ascii())
+                })
+            })
+            && !NOT_NAMES.contains(&lower.as_str())
+            && title.is_none_or(|title| !title.eq_ignore_ascii_case(candidate))
+            && you.is_none_or(|you| !you.eq_ignore_ascii_case(candidate));
+        if looks_like_name
+            && !names
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(candidate))
+        {
+            names.push(candidate.to_string());
+        }
+    }
+    names
+}
+
 fn apply_call_title(
     details: &mut MeetingDetails,
     raw: &str,
@@ -237,6 +484,24 @@ pub fn without_direction_marks(text: &str) -> String {
 /// The meaningful part of a call window or tab title, without the browser,
 /// profile, recording notices or a bare meeting code.
 pub fn call_title(raw: &str, profiles: &[BrowserProfile], app: &str) -> Option<String> {
+    let owner = objc2_foundation::NSFullUserName().to_string();
+    call_title_for(raw, profiles, app, &owner)
+}
+
+/// The browser profile in a window title: Chrome ends its titles with the account's first
+/// name and the profile, "Alex (Office)".
+fn profile_in_title<'a>(part: &'a str, owner: &str) -> Option<&'a str> {
+    let (name, profile) = part.strip_suffix(')')?.split_once(" (")?;
+    let first = |text: &str| text.split_whitespace().next().map(str::to_lowercase);
+    (first(name).is_some() && first(name) == first(owner)).then_some(profile)
+}
+
+fn call_title_for(
+    raw: &str,
+    profiles: &[BrowserProfile],
+    app: &str,
+    owner: &str,
+) -> Option<String> {
     let raw = &without_direction_marks(raw);
     let app = &without_direction_marks(app);
     let noise = [
@@ -269,9 +534,24 @@ pub fn call_title(raw: &str, profiles: &[BrowserProfile], app: &str) -> Option<S
         .flat_map(|part| part.split(" — "))
         .map(|part| part.trim().to_string())
         .filter(|part| !part.is_empty())
+        .collect();
+    // Meet shows a call's name or, when it has none, its code: what follows the code is
+    // the browser's, never the call's name.
+    if segments
+        .iter()
+        .any(|part| part.contains('-') && meeting_code(part).as_deref() == Some(part.as_str()))
+    {
+        return None;
+    }
+    let segments: Vec<String> = segments
+        .into_iter()
         .filter(|part| {
             let lower = part.to_lowercase();
             !noise.contains(&lower.as_str())
+                && profile_in_title(part, owner).is_none()
+                && !profiles
+                    .iter()
+                    .any(|profile| lower.ends_with(&format!("({})", profile.name.to_lowercase())))
                 && lower != app
                 && !lower.starts_with("high memory usage")
                 && !profiles
@@ -435,14 +715,13 @@ fn match_profile(
     title: &str,
     controls: &[String],
 ) -> Option<BrowserProfile> {
-    let title = title.to_lowercase();
     profiles
         .iter()
         .find(|profile| {
             let name = profile.name.to_lowercase();
             let email = profile.email.as_deref().map(str::to_lowercase);
             let full = profile.full_name.as_deref().map(str::to_lowercase);
-            title.ends_with(&format!(" - {name}"))
+            title_ends_with_profile(title, &profile.name)
                 || controls.iter().any(|control| {
                     let control = control.to_lowercase();
                     control == name
@@ -459,8 +738,10 @@ fn match_profile(
         .cloned()
 }
 
-/// Call tabs open in a browser, read through AppleScript: (url, title) pairs.
-fn call_tabs(bundle: &str) -> Vec<(String, String)> {
+/// Call tabs open in a browser, read through AppleScript: (url, title) pairs. None
+/// when the browser could not be asked (not running, no permission, too slow).
+fn call_tabs(bundle: &str) -> Option<Vec<(String, String)>> {
+    main_application(bundle)?;
     let title_property = if bundle == "com.apple.Safari" {
         "name"
     } else {
@@ -486,7 +767,7 @@ end tell"#
         .stderr(Stdio::null())
         .spawn()
     else {
-        return Vec::new();
+        return None;
     };
     let started = Instant::now();
     loop {
@@ -498,13 +779,14 @@ end tell"#
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Vec::new();
+                return None;
             }
         }
     }
-    let Ok(output) = child.wait_with_output() else {
-        return Vec::new();
-    };
+    let output = child.wait_with_output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
     let mut tabs: Vec<(String, String)> = String::from_utf8_lossy(&output.stdout)
         .lines()
         .filter_map(|line| {
@@ -515,7 +797,7 @@ end tell"#
         .filter(|(url, _)| !url.contains("meet.google.com/") || meeting_code(url).is_some())
         .collect();
     tabs.sort_by_key(|(url, _)| u8::from(meeting_code(url).is_none()));
-    tabs
+    Some(tabs)
 }
 
 fn now_ms() -> u64 {
@@ -569,6 +851,99 @@ mod tests {
     }
 
     #[test]
+    fn the_browser_profile_is_never_the_call_name() {
+        let title = |raw: &str| call_title_for(raw, &[], "Google Chrome", "Alex Rahman");
+        // Titles seen on the owner's Mac in December 2026.
+        assert_eq!(title("Meet - abc-defg-hij - Alex (Office)"), None);
+        assert_eq!(title("Meet - Alex (Office)"), None);
+        assert_eq!(
+            title("Meet - Daily Standup - Google Chrome - Alex (Office)").as_deref(),
+            Some("Daily Standup")
+        );
+        // Someone else's name in brackets can be a call's name.
+        assert_eq!(
+            title("Meet - Rina (weekly) - Google Chrome - Alex (Office)").as_deref(),
+            Some("Rina (weekly)")
+        );
+        assert_eq!(
+            profile_in_title("Alex (Office)", "Alex Rahman"),
+            Some("Office")
+        );
+        assert!(title_ends_with_profile(
+            "Meet - Sync - Google Chrome - Alex (Office)",
+            "Office"
+        ));
+    }
+
+    #[test]
+    fn picks_participant_names_from_a_meet_page() {
+        let text = |role: &str, text: &str| (role.to_string(), text.to_string());
+        let texts = vec![
+            text("AXStaticText", "1:20"),
+            text("AXStaticText", "AM"),
+            text("AXStaticText", "|"),
+            text("AXStaticText", "Meetup"),
+            text("AXStaticText", "David Mar (Presenting, annotating)"),
+            text("AXStaticText", "David Mar"),
+            text("AXStaticText", "Tanzim Shahriar"),
+            text("AXStaticText", "Karim Ahmed"),
+            text("AXStaticText", "Alex Rahman"),
+            text("AXStaticText", "Meeting details"),
+            text("AXButton", "Turn on microphone"),
+            text("AXButton", "Enter Full Screen"),
+            text("AXButton", "Open In New Window"),
+            text("AXButton", "Rafi Ahmed is presenting"),
+            text("AXStaticText", "দ্রুব দত্ত"),
+            text("AXStaticText", "Your microphone is off"),
+        ];
+        assert_eq!(
+            meet_participants(&texts, Some("Alex Rahman"), Some("Meetup")),
+            [
+                "David Mar",
+                "Tanzim Shahriar",
+                "Karim Ahmed",
+                "Rafi Ahmed",
+                "দ্রুব দত্ত"
+            ]
+        );
+    }
+
+    #[test]
+    fn tells_call_windows_from_other_windows() {
+        let chrome = "com.google.Chrome";
+        assert_eq!(
+            call_window_platform(
+                chrome,
+                "Meet - Meetup - Microphone recording - Google Chrome - Work"
+            ),
+            Some("Google Meet")
+        );
+        assert_eq!(
+            call_window_platform(chrome, "Google Meet - Google Chrome"),
+            None
+        );
+        assert_eq!(
+            call_window_platform(chrome, "Inbox - Gmail - Google Chrome"),
+            None
+        );
+        assert_eq!(call_window_platform(chrome, "Chat | Microsoft Teams"), None);
+        assert_eq!(
+            call_window_platform("us.zoom.xos", "Zoom Meeting"),
+            Some("Zoom")
+        );
+        assert_eq!(call_window_platform("us.zoom.xos", "Zoom Workplace"), None);
+        assert_eq!(
+            call_title(
+                "Meet - Meetup - Microphone recording - Google Chrome - Work",
+                &[],
+                "Google Chrome"
+            )
+            .as_deref(),
+            Some("Meetup")
+        );
+    }
+
+    #[test]
     fn finds_meeting_codes() {
         assert_eq!(
             meeting_code("https://meet.google.com/abc-defg-hij?authuser=1").as_deref(),
@@ -597,12 +972,12 @@ mod tests {
     #[test]
     fn reads_chromium_profiles_and_matches_the_toolbar() {
         let state = br#"{"profile":{"last_used":"Profile 1","info_cache":{
-            "Default":{"name":"Personal","user_name":"me@gmail.com","gaia_name":"Dhruba Datta"},
-            "Profile 1":{"name":"Work","user_name":"dhruba@company.com","gaia_name":"Dhruba Datta"}}}}"#;
+            "Default":{"name":"Personal","user_name":"me@gmail.com","gaia_name":"Alex Rahman"},
+            "Profile 1":{"name":"Work","user_name":"alex@company.com","gaia_name":"Alex Rahman"}}}}"#;
         let profiles = parse_profiles(state);
         assert_eq!(profiles.len(), 2);
         let work = match_profile(&profiles, "Meet - Weekly sync", &["Work".into()]).unwrap();
-        assert_eq!(work.email.as_deref(), Some("dhruba@company.com"));
+        assert_eq!(work.email.as_deref(), Some("alex@company.com"));
         assert!(
             profiles
                 .iter()

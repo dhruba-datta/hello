@@ -169,6 +169,16 @@ impl WarmTranscriber {
         })
     }
 
+    /// Runs the loaded model once on silence, which brings it back into fast memory.
+    pub fn warm(&mut self) -> Result<()> {
+        if let Some(Transcriber::Gguf(model)) = &mut self.active {
+            let mut silence = Vec::new();
+            crate::dictation::pad_for_parakeet(&mut silence);
+            model.transcribe(&silence)?;
+        }
+        Ok(())
+    }
+
     pub fn activate(&mut self, selection: &TranscriptionSelection) -> Result<&mut Transcriber> {
         if !self
             .active

@@ -20,7 +20,7 @@ static WATCH: AtomicU64 = AtomicU64::new(0);
 
 /// How long the field is watched after a paste.
 const WATCH_FOR: Duration = Duration::from_secs(45);
-const POLL_EVERY: Duration = Duration::from_millis(1_500);
+const POLL_EVERY: Duration = Duration::from_millis(700);
 /// Fields with more text than this are not read.
 const FIELD_LIMIT: usize = 20_000;
 /// More changed words than this is a rewrite, not a fix.
@@ -40,13 +40,14 @@ pub fn watch(pasted: &str) {
         return;
     }
     let number = WATCH.fetch_add(1, Ordering::Relaxed) + 1;
-    let pasted = pasted.trim().to_string();
+    let pasted = even_spaces(pasted.trim());
     thread::spawn(move || {
         // Give the app time to show the pasted text.
         thread::sleep(Duration::from_millis(700));
-        let Some(first) = crate::accessibility::focused_value(FIELD_LIMIT) else {
+        let Some(mut first) = crate::accessibility::focused_value(FIELD_LIMIT) else {
             return;
         };
+        first.text = even_spaces(&first.text);
         if !first.text.contains(&pasted) {
             return;
         }
@@ -55,10 +56,14 @@ pub fn watch(pasted: &str) {
         while started.elapsed() < WATCH_FOR && WATCH.load(Ordering::Relaxed) == number {
             thread::sleep(POLL_EVERY);
             match crate::accessibility::focused_value(FIELD_LIMIT) {
-                Some(now) if now.pid == first.pid && now.element == first.element => {
-                    last = now.text;
+                Some(now)
+                    if now.pid == first.pid
+                        && now.element == first.element
+                        && !was_sent(&last, &now.text) =>
+                {
+                    last = even_spaces(&now.text);
                 }
-                // Focus moved on (or the text was sent): judge what was last seen.
+                // Focus moved on, or the text was sent: judge what was last seen.
                 _ => break,
             }
         }
@@ -70,6 +75,26 @@ pub fn watch(pasted: &str) {
             }
         }
     });
+}
+
+/// Web fields mix no-break spaces and invisible characters into their text.
+fn even_spaces(text: &str) -> String {
+    text.chars()
+        .filter(|character| !matches!(character, '\u{200b}' | '\u{feff}'))
+        .map(|character| {
+            if character == '\u{a0}' {
+                ' '
+            } else {
+                character
+            }
+        })
+        .collect()
+}
+
+/// A chat field empties when its text is sent. That is not an edit, and the fixes made
+/// just before it must still be learned.
+fn was_sent(last: &str, now: &str) -> bool {
+    now.trim().chars().count() * 2 < last.trim().chars().count()
 }
 
 /// The words of `pasted` (inside `before`) that the owner changed in `after` into a close
@@ -387,6 +412,15 @@ mod tests {
         assert!(fixes(pasted, pasted, "My friend Rina sent the file today.").is_empty());
         // Lower-case words still need a close spelling.
         assert!(fixes("send the doc", "send the doc", "send the dataset").is_empty());
+    }
+
+    #[test]
+    fn a_fix_counts_when_the_message_is_sent_right_after() {
+        let fixed = "Please add it in Cloudflare today.";
+        assert!(was_sent(fixed, ""));
+        assert!(was_sent(fixed, "Reply\u{2026}"));
+        assert!(!was_sent(fixed, "Please add it in Cloudflare"));
+        assert_eq!(even_spaces("Please\u{a0}add\u{200b} it"), "Please add it");
     }
 
     #[test]

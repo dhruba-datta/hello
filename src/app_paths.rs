@@ -19,6 +19,46 @@ pub fn logs_dir() -> Result<PathBuf> {
     Ok(support_dir()?.join("logs"))
 }
 
+/// `process.log` is cut to its last `PROCESS_LOG_KEPT` bytes once it passes the limit.
+const PROCESS_LOG_LIMIT: u64 = 5 * 1024 * 1024;
+const PROCESS_LOG_KEPT: u64 = 1024 * 1024;
+
+/// Keeps only the last `kept` bytes, from a line start, of a log larger than `limit`.
+/// The file itself stays, so a running Hello keeps appending to it.
+fn trim_log(path: &std::path::Path, limit: u64, kept: u64) -> Result<()> {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    let mut file = match OpenOptions::new().read(true).write(true).open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    let length = file.metadata()?.len();
+    if length <= limit {
+        return Ok(());
+    }
+    file.seek(SeekFrom::Start(length.saturating_sub(kept)))?;
+    let mut tail = Vec::new();
+    file.read_to_end(&mut tail)?;
+    let start = tail
+        .iter()
+        .position(|byte| *byte == b'\n')
+        .map_or(0, |index| index + 1);
+    file.set_len(0)?;
+    file.seek(SeekFrom::Start(0))?;
+    file.write_all(&tail[start..])?;
+    Ok(())
+}
+
+/// Called once at launch by the app itself, not by its helper commands, so two processes
+/// never cut the log at the same time.
+pub fn trim_process_log() -> Result<()> {
+    trim_log(
+        &logs_dir()?.join("process.log"),
+        PROCESS_LOG_LIMIT,
+        PROCESS_LOG_KEPT,
+    )
+}
+
 /// Creates the logs directory, appends process diagnostics to `process.log`
 /// alongside stderr, installs the global tracing subscriber, and routes Ctrl-C
 /// to `shutdown`. Returns the logs directory.
@@ -70,5 +110,23 @@ pub fn personal_commands_sdk() -> Result<PathBuf> {
         Ok(source)
     } else {
         Err(eyre!("personal command SDK resources were not found"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_large_log_keeps_only_its_last_whole_lines() {
+        let path = std::env::temp_dir().join(format!("hello-trim-log-{}.log", std::process::id()));
+        trim_log(&path, 10, 5).unwrap();
+        fs::write(&path, "short\n").unwrap();
+        trim_log(&path, 10, 5).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "short\n");
+        fs::write(&path, "first line\nsecond line\nthird\n").unwrap();
+        trim_log(&path, 10, 9).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "third\n");
+        fs::remove_file(path).unwrap();
     }
 }

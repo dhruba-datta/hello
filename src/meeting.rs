@@ -875,20 +875,40 @@ fn transcribe(
     let mut model = Transcriber::load_selection(selection)?;
     let mut second = SecondLanguageTrack::load();
     let mut transcript = Vec::new();
+    let system_offset_us = manifest.system.first_arrival_us.unwrap_or(origin) - origin;
+    let microphone_offset_us = manifest.microphone.first_arrival_us.unwrap_or(origin) - origin;
+    let (system_samples, system_rate) = read_track(&directory.join(&manifest.system.file))?;
+    let (mut microphone_samples, microphone_rate) =
+        read_track(&directory.join(&manifest.microphone.file))?;
+    // The microphone also hears the call through the speakers; silence those parts so
+    // the call isn't credited to the user.
+    let silenced_ms = crate::meeting_echo::silence_echo(
+        &mut microphone_samples,
+        microphone_rate,
+        &system_samples,
+        system_rate,
+        (microphone_offset_us as i64 - system_offset_us as i64) / 1_000,
+    );
+    if silenced_ms > 0 {
+        tracing::info!(silenced_ms, "silenced call audio heard by the microphone");
+    }
     transcribe_track(
         &mut model,
         &mut second,
-        directory.join(&manifest.system.file),
+        &system_samples,
+        system_rate,
         MeetingSource::System,
-        manifest.system.first_arrival_us.unwrap_or(origin) - origin,
+        system_offset_us,
         &mut transcript,
     )?;
+    drop(system_samples);
     transcribe_track(
         &mut model,
         &mut second,
-        directory.join(&manifest.microphone.file),
+        &microphone_samples,
+        microphone_rate,
         MeetingSource::Microphone,
-        manifest.microphone.first_arrival_us.unwrap_or(origin) - origin,
+        microphone_offset_us,
         &mut transcript,
     )?;
     transcript.sort_by_key(|entry| entry.start_ms);
@@ -897,18 +917,24 @@ fn transcribe(
         tracing::info!(echoes, "dropped microphone lines that repeated the call");
     }
     let system_offset_ms = (manifest.system.first_arrival_us.unwrap_or(origin) - origin) / 1_000;
-    let speakers = identify_speakers(
+    let mut speakers = identify_speakers(
         &directory.join(&manifest.system.file),
         system_offset_ms,
         &mut transcript,
     );
+    let details = crate::meeting_context::MeetingDetails::read(directory);
+    if let Some(table) = &mut speakers
+        && let Some(details) = &details
+        && crate::speakers::name_from_call(table, &details.participants)
+    {
+        tracing::info!("named the only other speaker from the call window");
+    }
     if let Some(table) = &speakers
         && let Err(error) = table.write(directory)
     {
         tracing::warn!(%error, "could not save meeting speakers");
     }
-    let you =
-        crate::meeting_context::MeetingDetails::read(directory).and_then(|details| details.you);
+    let you = details.and_then(|details| details.you);
 
     let ndjson_temporary = directory.join("transcript.ndjson.tmp");
     let markdown_temporary = directory.join("transcript.md.tmp");
@@ -1286,19 +1312,25 @@ pub fn write_notes(id: &str, text: &str) -> Result<()> {
     Ok(())
 }
 
+/// A recorded track's samples and sample rate.
+fn read_track(path: &Path) -> Result<(Vec<f32>, u32)> {
+    let mut reader =
+        WavReader::open(path).wrap_err_with(|| format!("could not read {}", path.display()))?;
+    let rate = reader.spec().sample_rate;
+    let samples = reader.samples::<f32>().collect::<Result<_, _>>()?;
+    Ok((samples, rate))
+}
+
 fn transcribe_track(
     model: &mut Transcriber,
     second: &mut Option<SecondLanguageTrack>,
-    path: PathBuf,
+    source_samples: &[f32],
+    source_rate: u32,
     source: MeetingSource,
     source_offset_us: u64,
     transcript: &mut Vec<TranscriptEntry>,
 ) -> Result<()> {
-    let mut reader =
-        WavReader::open(&path).wrap_err_with(|| format!("could not read {}", path.display()))?;
-    let source_rate = reader.spec().sample_rate;
-    let source_samples: Vec<f32> = reader.samples::<f32>().collect::<Result<_, _>>()?;
-    let samples = resample_for_parakeet(&source_samples, source_rate);
+    let samples = resample_for_parakeet(source_samples, source_rate);
     let source_offset_ms = source_offset_us / 1_000;
     for (chunk_index, chunk) in samples.chunks(TRANSCRIPTION_CHUNK).enumerate() {
         if chunk.is_empty() {

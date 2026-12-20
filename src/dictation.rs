@@ -725,6 +725,22 @@ impl DictationCapture {
         self.recording = None;
     }
 
+    /// The recording so far from sample `from`, up to its latest pause, and where that
+    /// is. `None` until there are enough new seconds with a pause after them.
+    pub fn piece_so_far(&self, from: usize) -> Option<(Vec<f32>, usize)> {
+        let recording = self
+            .recording
+            .as_ref()
+            .filter(|recording| recording.intentional)?;
+        let delay = recording
+            .resampler
+            .as_ref()
+            .map_or(0, |resampler| resampler.output_delay());
+        let new = recording.samples.get(delay + from..)?;
+        let cut = latest_pause(new, samples_for(MINIMUM_PIECE, PARAKEET_SAMPLE_RATE))?;
+        Some((new[..cut].to_vec(), from + cut))
+    }
+
     pub fn finish(&mut self, now: CaptureInstant) -> Finish {
         let Some(recording) = self.recording.take() else {
             return Finish::Discard;
@@ -739,6 +755,41 @@ impl DictationCapture {
             samples: recording.finish(Some(now)),
         })
     }
+}
+
+/// The shortest piece of a recording worth transcribing ahead.
+const MINIMUM_PIECE: Duration = Duration::from_secs(10);
+
+/// The middle of the latest pause at or after `minimum` samples: 200 ms close to the
+/// room's own noise, so no word is cut in two. On the owner's long dictations this finds
+/// a pause every 10 to 12 s.
+pub(crate) fn latest_pause(samples: &[f32], minimum: usize) -> Option<usize> {
+    const FRAME: usize = 640;
+    const QUIET_FRAMES: usize = 5;
+    if samples.len() < minimum + FRAME * QUIET_FRAMES {
+        return None;
+    }
+    let levels: Vec<f32> = samples
+        .chunks_exact(FRAME)
+        .map(|frame| {
+            (frame.iter().map(|sample| sample * sample).sum::<f32>() / FRAME as f32).sqrt()
+        })
+        .collect();
+    let mut sorted = levels.clone();
+    sorted.sort_by(f32::total_cmp);
+    let (noise, speech) = (sorted[sorted.len() / 10], sorted[sorted.len() * 4 / 5]);
+    if speech < noise * 1.5 {
+        return None;
+    }
+    let quiet = noise + (speech - noise) * 0.2;
+    (minimum / FRAME..=levels.len() - QUIET_FRAMES)
+        .rev()
+        .find(|&start| {
+            levels[start..start + QUIET_FRAMES]
+                .iter()
+                .all(|level| *level <= quiet)
+        })
+        .map(|start| (start + QUIET_FRAMES / 2) * FRAME)
 }
 
 fn samples_for(duration: Duration, sample_rate: u32) -> usize {
@@ -764,6 +815,36 @@ mod tests {
 
     fn capture_time() -> CaptureInstant {
         CaptureInstant::from_nanos(60_000_000_000)
+    }
+
+    #[test]
+    fn a_long_recording_is_handed_over_at_its_latest_pause() {
+        let second = PARAKEET_SAMPLE_RATE as usize;
+        let start = capture_time();
+        let mut capture = DictationCapture::new(PARAKEET_SAMPLE_RATE);
+        capture.start_programmatic_at(start);
+        assert_eq!(capture.piece_so_far(0), None);
+        // Speech with gaps of 80 ms between words, and one real pause.
+        let speech = |seconds: usize| -> Vec<f32> {
+            (0..second * seconds)
+                .map(|index| if index % 6_400 < 5_120 { 0.3 } else { 0.01 })
+                .collect()
+        };
+        let mut audio = speech(12);
+        audio.extend(vec![0.01; second / 2]);
+        audio.extend(speech(3));
+        capture.ingest(&audio, start + Duration::from_millis(15_500));
+        let (piece, through) = capture.piece_so_far(0).expect("a pause after 12 s");
+        assert_eq!(piece.len(), through);
+        assert!((second * 12..second * 25 / 2).contains(&through));
+        // Only 3 s are new since then, and speech without a pause is never cut.
+        assert_eq!(capture.piece_so_far(through), None);
+        assert_eq!(latest_pause(&speech(20), second * 10), None);
+        // Taking pieces leaves the recording whole.
+        let Finish::Transcribe(clip) = capture.finish(start + Duration::from_millis(15_500)) else {
+            panic!("expected transcription")
+        };
+        assert_eq!(clip.samples().len(), audio.len());
     }
 
     #[test]

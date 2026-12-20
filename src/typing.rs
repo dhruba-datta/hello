@@ -246,9 +246,12 @@ impl Worker {
             if !enabled() && self.current.is_some() {
                 self.hide();
             }
-            if self
-                .last_history
-                .is_none_or(|at| at.elapsed() >= HISTORY_INTERVAL)
+            // Off means off: nothing is learned, from typing or dictations. Turning it on
+            // learns from the dictations still in History.
+            if enabled()
+                && self
+                    .last_history
+                    .is_none_or(|at| at.elapsed() >= HISTORY_INTERVAL)
             {
                 self.last_history = Some(Instant::now());
                 self.learn_history();

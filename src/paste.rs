@@ -53,15 +53,17 @@ struct ClipboardRestore {
 }
 
 impl ClipboardRestore {
+    /// `previous` is `None` when the old clipboard could not be read: the dictation then
+    /// stays on the clipboard instead of being replaced by nothing.
     fn register(
         &mut self,
-        previous: ClipboardSnapshot,
+        previous: Option<ClipboardSnapshot>,
         previous_change_count: isize,
         inserted_change_count: isize,
     ) -> u64 {
         self.generation = self.generation.wrapping_add(1);
         if self.last_change_count != Some(previous_change_count) {
-            self.original = Some(previous);
+            self.original = previous;
         }
         self.last_change_count = Some(inserted_change_count);
         self.generation
@@ -89,8 +91,17 @@ type CfDataRef = *const c_void;
 
 const CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
 const BAD_PASTEBOARD_FLAVOR: i32 = -25133;
+/// How often the old clipboard is read again when it changes while being read (another
+/// Mac's clipboard arriving through Universal Clipboard, a clipboard manager).
+const CLIPBOARD_ATTEMPTS: usize = 3;
 const DUPLICATE_PASTEBOARD_FLAVOR: i32 = -25134;
 const PASTE_SETTLE_DELAY: Duration = Duration::from_millis(100);
+/// Extra looks at the field, after the first at 0.5 s, before saying a paste was ignored.
+const LATE_PASTE_CHECKS: [Duration; 3] = [
+    Duration::from_millis(700),
+    Duration::from_millis(1_000),
+    Duration::from_millis(1_300),
+];
 const SYSTEM_TRANSLATED_FLAVOR: u32 = 1 << 8;
 
 #[link(name = "ApplicationServices", kind = "framework")]
@@ -261,19 +272,20 @@ impl Paster {
                         clipboard_capture_ms = prepared.capture_ms,
                         "used eagerly captured clipboard"
                     );
-                    prepared.snapshot
+                    (Some(prepared.snapshot), previous_change_count)
                 } else {
                     let started = Instant::now();
-                    let snapshot = capture_clipboard(&self.clipboard)?;
+                    let preserved = preserve_clipboard(
+                        || self.clipboard.changeCount(),
+                        || capture_clipboard(&self.clipboard),
+                    );
                     tracing::debug!(
                         clipboard_capture_ms = started.elapsed().as_millis(),
                         "captured clipboard at paste time"
                     );
-                    snapshot
+                    preserved
                 };
-                if self.clipboard.changeCount() != previous_change_count {
-                    return Err(eyre!("clipboard changed while Hello was preserving it"));
-                }
+                let (previous, previous_change_count) = previous;
                 Ok((restore, previous, previous_change_count))
             },
             commit,
@@ -282,7 +294,9 @@ impl Paster {
                     self.continuation = None;
                 }
                 if let Err(error) = write_clipboard_text(&self.clipboard, &text) {
-                    if let Err(restore_error) = restore_clipboard(&self.clipboard, &previous) {
+                    if let Some(previous) = &previous
+                        && let Err(restore_error) = restore_clipboard(&self.clipboard, previous)
+                    {
                         tracing::error!(%restore_error, "could not recover the clipboard after a failed write");
                     }
                     return Err(error);
@@ -313,10 +327,13 @@ impl Paster {
                     let ignored = |before: Option<&str>| {
                         paste_ignored(&tail, before, text_before_caret_for(&tail).as_deref())
                     };
-                    let landed = tail.is_empty() || !ignored(before.as_deref()) || {
-                        thread::sleep(Duration::from_millis(700));
-                        !ignored(before.as_deref())
-                    };
+                    // Busy apps can take seconds to report pasted text to Accessibility.
+                    let landed = tail.is_empty()
+                        || !ignored(before.as_deref())
+                        || LATE_PASTE_CHECKS.iter().any(|wait| {
+                            thread::sleep(*wait);
+                            !ignored(before.as_deref()) || field_contains(&tail)
+                        });
                     let mut restore = clipboard_restore
                         .lock()
                         .unwrap_or_else(|error| error.into_inner());
@@ -334,6 +351,11 @@ impl Paster {
                         // the owner can paste it by hand, and say so.
                         restore.original = None;
                         restore.last_change_count = None;
+                        tracing::info!(
+                            before_chars = before.as_deref().map_or(0, |text| text.chars().count()),
+                            tail_chars = tail.chars().count(),
+                            "the field did not change after the paste"
+                        );
                         crate::notice::show(
                             crate::desktop_ui::Glyph::Copy,
                             "Couldn't paste here",
@@ -427,6 +449,13 @@ fn text_before_caret_for(tail: &str) -> Option<String> {
     crate::accessibility::text_before_caret(tail.len() * 2 + 32)
 }
 
+/// Whether the pasted text is anywhere in the field: some apps report the caret's place late.
+fn field_contains(tail: &str) -> bool {
+    const FIELD_LIMIT: usize = 20_000;
+    crate::accessibility::focused_value(FIELD_LIMIT)
+        .is_some_and(|field| letters(&field.text).contains(tail))
+}
+
 /// Whether the app ignored a paste. Only a field Hello could read both before and after,
 /// whose text did not change at all, counts: apps that reformat pasted text or report it
 /// late never raise a false alarm.
@@ -449,6 +478,25 @@ pub(crate) fn commit_prepared_paste<P, T>(
         return Err(eyre!("paste was cancelled"));
     }
     paste(prepared)
+}
+
+/// Reads the old clipboard so it can be put back, with the change count it belongs to.
+/// Never fails: the words just dictated matter more than the old clipboard, so when it
+/// can't be read after a few tries the paste goes on without it.
+fn preserve_clipboard<S>(
+    change_count: impl Fn() -> isize,
+    capture: impl Fn() -> Result<S>,
+) -> (Option<S>, isize) {
+    for attempt in 1..=CLIPBOARD_ATTEMPTS {
+        let before = change_count();
+        match capture() {
+            Ok(snapshot) if change_count() == before => return (Some(snapshot), before),
+            Ok(_) => tracing::info!(attempt, "clipboard changed while it was being read"),
+            Err(error) => tracing::info!(attempt, %error, "could not read the old clipboard"),
+        }
+    }
+    tracing::warn!("pasting without keeping the old clipboard");
+    (None, change_count())
 }
 
 fn complete_paste(
@@ -880,6 +928,37 @@ mod tests {
     }
 
     #[test]
+    fn an_unreadable_clipboard_never_stops_the_paste() {
+        use std::cell::Cell;
+        // Seen on 2026-12-20: status -25130, the clipboard changed while it was read.
+        let reads = Cell::new(0);
+        let flaky = || {
+            reads.set(reads.get() + 1);
+            if reads.get() == 1 {
+                Err(eyre!("could not preserve clipboard format (status -25130)"))
+            } else {
+                Ok("old clipboard")
+            }
+        };
+        assert_eq!(preserve_clipboard(|| 7, flaky), (Some("old clipboard"), 7));
+        assert_eq!(reads.get(), 2);
+        // Never readable: the paste goes on without it.
+        let broken = || Err::<&str, _>(eyre!("broken"));
+        assert_eq!(preserve_clipboard(|| 7, broken), (None, 7));
+        // Changing during every read counts as unreadable too.
+        let count = Cell::new(0);
+        let changing = || {
+            count.set(count.get() + 1);
+            Ok("half old, half new")
+        };
+        assert_eq!(preserve_clipboard(|| count.get(), changing), (None, 3));
+        // With nothing to put back, the dictation stays on the clipboard.
+        let mut restore = ClipboardRestore::default();
+        restore.register(None, 3, 4);
+        assert!(restore.original.is_none());
+    }
+
+    #[test]
     fn sequential_pastes_settle_before_overwrite_and_enter() {
         let clipboard = Cell::new("");
         let pending = Cell::new(false);
@@ -1016,8 +1095,8 @@ mod tests {
             }]],
         };
 
-        let first = restore.register(original.clone(), 10, 12);
-        let second = restore.register(first_insert, 12, 14);
+        let first = restore.register(Some(original.clone()), 10, 12);
+        let second = restore.register(Some(first_insert), 12, 14);
 
         assert_ne!(first, second);
         assert_eq!(restore.original, Some(original));

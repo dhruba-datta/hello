@@ -8,7 +8,14 @@ use crate::context::ContextSnapshot;
 use crate::microphone_activity::ActiveMicrophoneApplication;
 
 const STABLE_OBSERVATIONS: u8 = 4;
-const ABSENT_OBSERVATIONS_TO_RESET: u8 = 10;
+/// Observations come every 0.5 s: a call must be gone for a minute to be offered again.
+const ABSENT_OBSERVATIONS_TO_RESET: u8 = 120;
+/// A browser call without a name yet waits this long for one (Meet sets its tab title a
+/// few seconds after joining).
+const UNNAMED_OBSERVATIONS: u8 = 16;
+/// Anything else the same app shows this soon after a notice is the same call: its title,
+/// code and microphone use change while joining.
+const SAME_CALL_OBSERVATIONS: u16 = 240;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct MeetingCandidate {
@@ -17,6 +24,10 @@ pub struct MeetingCandidate {
     pub source: MeetingSource,
     /// The call app holding the microphone, used to stop when the call ends.
     pub app: Option<&'static str>,
+    /// The browser or app whose window shows the call, when it was found by its
+    /// window rather than the microphone; notes stop once that window is gone.
+    #[serde(default)]
+    pub window_app: Option<&'static str>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
@@ -60,8 +71,22 @@ impl MeetingSource {
 #[derive(Default)]
 pub struct MeetingDetector {
     pending: Option<(String, u8)>,
-    offered: Option<String>,
+    offered: Option<OfferedCall>,
     absent_observations: u8,
+}
+
+/// The call the last notice was about, with every key it has been seen under.
+struct OfferedCall {
+    keys: Vec<String>,
+    place: Option<&'static str>,
+    observations: u16,
+}
+
+impl MeetingCandidate {
+    /// The app the call runs in, however it was found.
+    fn place(&self) -> Option<&'static str> {
+        self.app.or(self.window_app)
+    }
 }
 
 impl MeetingDetector {
@@ -75,8 +100,18 @@ impl MeetingDetector {
             return None;
         };
         self.absent_observations = 0;
-        if self.offered.as_deref() == Some(&candidate.key) {
-            return None;
+        if let Some(offered) = &mut self.offered {
+            offered.observations = offered.observations.saturating_add(1);
+            if offered.keys.contains(&candidate.key) {
+                self.pending = None;
+                return None;
+            }
+            let same_place = offered.place.is_some() && offered.place == candidate.place();
+            if same_place && offered.observations < SAME_CALL_OBSERVATIONS {
+                offered.keys.push(candidate.key);
+                self.pending = None;
+                return None;
+            }
         }
         let observations = match &mut self.pending {
             Some((key, count)) if key == &candidate.key => {
@@ -88,11 +123,22 @@ impl MeetingDetector {
                 1
             }
         };
-        if observations < STABLE_OBSERVATIONS {
+        let unnamed =
+            candidate.window_app.is_some() && crate::meeting::has_default_title(&candidate.title);
+        let wanted = if unnamed {
+            UNNAMED_OBSERVATIONS
+        } else {
+            STABLE_OBSERVATIONS
+        };
+        if observations < wanted {
             return None;
         }
         self.pending = None;
-        self.offered = Some(candidate.key.clone());
+        self.offered = Some(OfferedCall {
+            keys: vec![candidate.key.clone()],
+            place: candidate.place(),
+            observations: 0,
+        });
         Some(candidate)
     }
 }
@@ -207,9 +253,31 @@ fn candidate_for_app(
     Some(candidate(source, canonical_bundle, title))
 }
 
+/// A call found by its window (a muted Meet tab holds no microphone).
+pub fn candidate_from_open_call(call: &crate::meeting_context::OpenCall) -> MeetingCandidate {
+    let source = match call.platform {
+        "Google Meet" => MeetingSource::GoogleMeet,
+        "Zoom" => MeetingSource::Zoom,
+        "Microsoft Teams" => MeetingSource::Teams,
+        "Slack Huddle" => MeetingSource::SlackHuddle,
+        _ => MeetingSource::BrowserCall,
+    };
+    let identity = crate::meeting_context::meeting_code(&call.window_title)
+        .or_else(|| call.title.clone())
+        .unwrap_or_default();
+    let title = call
+        .title
+        .clone()
+        .unwrap_or_else(|| format!("{} meeting", source.label()));
+    let mut candidate = candidate(source, &format!("{}:{identity}", call.bundle), &title);
+    candidate.window_app = Some(call.bundle);
+    candidate
+}
+
 fn candidate(source: MeetingSource, identity: &str, title: &str) -> MeetingCandidate {
     MeetingCandidate {
         app: None,
+        window_app: None,
         key: opaque_key(source, identity),
         title: if title.is_empty() {
             source.label().into()
@@ -284,6 +352,91 @@ mod tests {
         );
         assert!(candidate_from_context(&context("zoom.us", None, "Zoom Workplace")).is_none());
         assert!(candidate_from_context(&context("zoom.us", None, "Zoom Meeting")).is_some());
+    }
+
+    #[test]
+    fn names_a_muted_meet_call_after_its_window() {
+        let window_title = "Meet - Meetup - Microphone recording - Google Chrome - Work";
+        let call = crate::meeting_context::OpenCall {
+            bundle: "com.google.Chrome",
+            app: "Google Chrome".into(),
+            platform: "Google Meet",
+            window_title: window_title.into(),
+            title: crate::meeting_context::call_title(window_title, &[], "Google Chrome"),
+        };
+        let candidate = candidate_from_open_call(&call);
+        assert_eq!(candidate.title, "Meetup");
+        assert_eq!(candidate.source, MeetingSource::GoogleMeet);
+        assert_eq!(candidate.window_app, Some("com.google.Chrome"));
+        assert!(!crate::meeting::has_default_title(&candidate.title));
+        // A call known only by its code gets a plain name, which the summary may replace.
+        let coded = crate::meeting_context::OpenCall {
+            window_title: "Meet - abc-defg-hij - Google Chrome".into(),
+            title: None,
+            ..call
+        };
+        assert!(crate::meeting::has_default_title(
+            &candidate_from_open_call(&coded).title
+        ));
+    }
+
+    #[test]
+    fn a_call_whose_title_changes_is_offered_once() {
+        let call = |key: &str, title: &str, by_microphone: bool| MeetingCandidate {
+            key: key.into(),
+            title: title.into(),
+            source: MeetingSource::GoogleMeet,
+            app: by_microphone.then_some("com.google.Chrome"),
+            window_app: (!by_microphone).then_some("com.google.Chrome"),
+        };
+        let mut detector = MeetingDetector::default();
+        // Joining: only a code at first, so Hello waits for the name.
+        for _ in 0..8 {
+            assert!(
+                detector
+                    .observe(Some(call("code", "Google Meet meeting", false)))
+                    .is_none()
+            );
+        }
+        let mut offers = Vec::new();
+        for (key, title, by_microphone) in [
+            ("name", "Daily Standup", false),
+            ("microphone", "Daily Standup", true),
+            ("code", "Google Meet meeting", false),
+            ("name", "Daily Standup", false),
+        ] {
+            for _ in 0..20 {
+                offers.extend(detector.observe(Some(call(key, title, by_microphone))));
+            }
+        }
+        // Still the same call long after.
+        for _ in 0..SAME_CALL_OBSERVATIONS {
+            offers.extend(detector.observe(Some(call("name", "Daily Standup", false))));
+        }
+        offers.extend(detector.observe(Some(call("microphone", "Daily Standup", true))));
+        let titles: Vec<&str> = offers.iter().map(|offer| offer.title.as_str()).collect();
+        assert_eq!(titles, ["Daily Standup"]);
+        // The next call in the same tab, later on, is offered.
+        for _ in 0..STABLE_OBSERVATIONS {
+            offers.extend(detector.observe(Some(call("next", "Design review", false))));
+        }
+        assert_eq!(offers.len(), 2);
+    }
+
+    #[test]
+    fn a_call_that_never_gets_a_name_is_still_offered() {
+        let mut detector = MeetingDetector::default();
+        let candidate = MeetingCandidate {
+            key: "code".into(),
+            title: "Google Meet meeting".into(),
+            source: MeetingSource::GoogleMeet,
+            app: None,
+            window_app: Some("com.google.Chrome"),
+        };
+        let offers = (0..UNNAMED_OBSERVATIONS)
+            .filter_map(|_| detector.observe(Some(candidate.clone())))
+            .count();
+        assert_eq!(offers, 1);
     }
 
     #[test]

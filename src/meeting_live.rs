@@ -167,11 +167,15 @@ pub(super) fn transcribe(
         update_clock + UPDATE_INTERVAL + UPDATE_INTERVAL / 2,
     ];
 
-    while let Ok(mut packet) = receiver.recv() {
+    // Microphone audio waits here until the call's matching moment has arrived, so
+    // the call heard through the speakers can be silenced before it is captioned.
+    let mut echo_gate = EchoGate::default();
+    while let Ok(packet) = receiver.recv() {
         let stream = source_index(packet.source);
         source_origins[stream].get_or_insert(packet.arrival_us);
+        let mut silence_samples = 0;
         if let Some(gap) = audio_gap(next_pts[stream], next_arrivals[stream], &packet) {
-            add_silence(&mut model, stream, packet.sample_rate, gap.silence_samples)?;
+            silence_samples = gap.silence_samples;
             model_audio_us[stream] +=
                 gap.silence_samples * 1_000_000 / u64::from(packet.sample_rate);
             if gap.skipped_us > 0 {
@@ -181,8 +185,6 @@ pub(super) fn transcribe(
                 time_adjustments[stream].push((model_audio_us[stream], skipped));
             }
         }
-        normalize_microphone(packet.source, &mut packet.samples);
-        model.add_audio_to(stream, &packet.samples, packet.sample_rate)?;
         let duration_us = packet.samples.len() as u64 * 1_000_000 / u64::from(packet.sample_rate);
         model_audio_us[stream] += duration_us;
         next_pts[stream] = packet
@@ -190,11 +192,13 @@ pub(super) fn transcribe(
             .map(|pts| pts.saturating_add(duration_us as i64));
         let packet_end = packet.arrival_us + duration_us;
         next_arrivals[stream] = Some(next_arrivals[stream].unwrap_or_default().max(packet_end));
+        let source = packet.source;
+        echo_gate.add(packet, silence_samples, &mut model)?;
         if Instant::now() >= next_updates[stream] {
             write_updates(
                 &mut model,
                 stream,
-                packet.source,
+                source,
                 source_offset(source_origins, stream),
                 &time_adjustments[stream],
                 &mut writer,
@@ -203,6 +207,7 @@ pub(super) fn transcribe(
             next_updates[stream] = Instant::now() + UPDATE_INTERVAL;
         }
     }
+    echo_gate.release(&mut model, true)?;
     let mut finalization_error = None;
     for source in [MeetingSource::System, MeetingSource::Microphone] {
         let stream = source_index(source);
@@ -230,6 +235,80 @@ pub(super) fn transcribe(
         "live meeting transcription stopped"
     );
     Ok(())
+}
+
+/// Holds microphone audio back until it can be checked against the call.
+#[derive(Default)]
+struct EchoGate {
+    check: crate::meeting_echo::LiveEchoGate,
+    /// Capture time (µs) that timeline zero stands for.
+    origin_us: Option<i64>,
+    /// Microphone packets not yet captioned: silence to add first, the packet, its end.
+    held: std::collections::VecDeque<(u64, AudioPacket, u64)>,
+}
+
+impl EchoGate {
+    /// Microphone audio waits at most this long for the call to catch up (it is judged
+    /// on the 0.75 s after it too, so it normally waits about 1 s).
+    const MAX_HOLD_US: u64 = 2_500_000;
+
+    /// The packet's start on the shared timeline, in µs. Capture times are used when
+    /// both tracks have them; the 2 s margin keeps the other track's first packet,
+    /// which may have been captured slightly earlier, on the timeline.
+    fn start_us(&mut self, packet: &AudioPacket) -> u64 {
+        let captured = packet.pts_us.unwrap_or(packet.arrival_us as i64);
+        let origin = *self.origin_us.get_or_insert(captured - 2_000_000);
+        captured.saturating_sub(origin).max(0) as u64
+    }
+
+    fn add(
+        &mut self,
+        packet: AudioPacket,
+        silence_samples: u64,
+        model: &mut Moonshine,
+    ) -> Result<()> {
+        let start = self.start_us(&packet);
+        let end = start + packet.samples.len() as u64 * 1_000_000 / u64::from(packet.sample_rate);
+        match packet.source {
+            MeetingSource::System => {
+                self.check
+                    .add_call(start, &packet.samples, packet.sample_rate);
+                let stream = source_index(MeetingSource::System);
+                add_silence(model, stream, packet.sample_rate, silence_samples)?;
+                model.add_audio_to(stream, &packet.samples, packet.sample_rate)?;
+            }
+            MeetingSource::Microphone => {
+                self.check
+                    .add_microphone(start, &packet.samples, packet.sample_rate);
+                self.held.push_back((silence_samples, packet, end));
+            }
+        }
+        self.release(model, false)
+    }
+
+    /// Captions the held microphone audio that can be judged now (all of it when
+    /// `finished`), silencing what only repeats the call.
+    fn release(&mut self, model: &mut Moonshine, finished: bool) -> Result<()> {
+        let stream = source_index(MeetingSource::Microphone);
+        while let Some((_, _, end)) = self.held.front() {
+            let newest = self.held.back().map_or(*end, |(_, _, newest)| *newest);
+            let waited_enough = newest.saturating_sub(*end) >= Self::MAX_HOLD_US;
+            if !finished && !waited_enough && !self.check.can_judge(*end) {
+                break;
+            }
+            let Some((silence_samples, mut packet, end)) = self.held.pop_front() else {
+                break;
+            };
+            if self.check.is_echo(end) {
+                packet.samples.fill(0.0);
+            } else {
+                normalize_microphone(packet.source, &mut packet.samples);
+            }
+            add_silence(model, stream, packet.sample_rate, silence_samples)?;
+            model.add_audio_to(stream, &packet.samples, packet.sample_rate)?;
+        }
+        Ok(())
+    }
 }
 
 pub(super) fn persist_error(directory: &Path, error: &color_eyre::Report) {

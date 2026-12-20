@@ -179,8 +179,19 @@ const EVENT_WRITER_CAPACITY: usize = 1_024;
 const EVENT_READ_BUFFER_BYTES: usize = 16 * 1024;
 // This is an observation-reader limit, not a limit on capture or persisted output.
 const MAX_EVENT_RECORD_BYTES: usize = 1024 * 1024;
+/// The log starts over past this size. Readers only show the current session anyway.
+const MAX_EVENT_LOG_BYTES: u64 = 5 * 1024 * 1024;
 
 impl EventLog {
+    /// Empties the log of earlier sessions, which nothing reads any more.
+    pub fn start_fresh(path: &Path) -> io::Result<()> {
+        match OpenOptions::new().write(true).open(path) {
+            Ok(file) => file.set_len(0),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
     pub fn create(path: &Path) -> io::Result<Self> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
@@ -208,7 +219,7 @@ impl EventLog {
             .sender
             .as_ref()
             .ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "event writer stopped"))?;
-        match sender.try_send(WriterMessage::Event(event.clone())) {
+        match sender.try_send(WriterMessage::Event(event.without_dictated_words())) {
             Ok(()) => Ok(()),
             Err(TrySendError::Full(WriterMessage::Event(event))) if event.is_replaceable() => {
                 Ok(())
@@ -279,6 +290,15 @@ impl EventLog {
 }
 
 impl VoiceEvent {
+    /// Dictated words belong in History only, where the owner chooses how long they stay.
+    fn without_dictated_words(&self) -> Self {
+        let mut event = self.clone();
+        if let Self::Dictation { text, .. } = &mut event {
+            text.clear();
+        }
+        event
+    }
+
     fn is_replaceable(&self) -> bool {
         matches!(
             self,
@@ -316,7 +336,14 @@ fn run_event_writer(
                 let result = serde_json::to_writer(&mut writer, &event)
                     .map_err(io::Error::other)
                     .and_then(|()| writer.write_all(b"\n"))
-                    .and_then(|()| writer.flush());
+                    .and_then(|()| writer.flush())
+                    .and_then(|()| {
+                        let file = writer.get_ref();
+                        if file.metadata()?.len() > MAX_EVENT_LOG_BYTES {
+                            file.set_len(0)?;
+                        }
+                        Ok(())
+                    });
                 if record_error(result).is_some() {
                     break;
                 }
@@ -580,6 +607,20 @@ mod tests {
     }
 
     #[test]
+    fn a_fresh_session_empties_the_log() {
+        let path = std::env::temp_dir().join(format!(
+            "hello-fresh-events-{}-{}.ndjson",
+            std::process::id(),
+            now_ms()
+        ));
+        EventLog::start_fresh(&path).unwrap();
+        fs::write(&path, "old words\n").unwrap();
+        EventLog::start_fresh(&path).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"");
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn reader_tails_complete_records_and_resets_at_session_boundaries() {
         let path = std::env::temp_dir().join(format!(
             "voice-control-event-reader-{}-{}.ndjson",
@@ -653,7 +694,11 @@ mod tests {
             Some(&(Some("Fixture".into()), None))
         );
         assert!(
-            matches!(reader.events().back(), Some(VoiceEvent::Dictation { text, .. }) if text.starts_with("2048:"))
+            matches!(reader.events().back(), Some(VoiceEvent::Dictation { text, .. }) if text.is_empty())
+        );
+        assert!(
+            !fs::read_to_string(&path).unwrap().contains('é'),
+            "dictated words never reach the log"
         );
         // Scratch space follows one record, never the size of the file.
         assert!(reader.pending.capacity() <= EVENT_READ_BUFFER_BYTES);

@@ -10815,25 +10815,26 @@ impl AppWindow {
                 ))
                 .into_any_element(),
         ];
-        let suggestions: Vec<String> = details
+        // Names seen in the call window first, then the calendar event's guests.
+        let mut suggestions: Vec<String> = Vec::new();
+        let attendees = details
             .calendar
-            .as_ref()
-            .map(|event| {
-                event
-                    .attendees
+            .iter()
+            .flat_map(|event| event.attendees.iter())
+            .filter(|person| !person.is_you)
+            .filter_map(|person| person.name.clone());
+        for name in details.participants.iter().cloned().chain(attendees) {
+            let taken = speakers
+                .speakers
+                .iter()
+                .any(|speaker| speaker.name.as_deref() == Some(name.as_str()))
+                || suggestions
                     .iter()
-                    .filter(|person| !person.is_you)
-                    .filter_map(|person| person.name.clone())
-                    .filter(|name| {
-                        !speakers
-                            .speakers
-                            .iter()
-                            .any(|speaker| speaker.name.as_deref() == Some(name.as_str()))
-                    })
-                    .take(6)
-                    .collect()
-            })
-            .unwrap_or_default();
+                    .any(|known| known.eq_ignore_ascii_case(&name));
+            if !taken && suggestions.len() < 6 {
+                suggestions.push(name);
+            }
+        }
         for speaker in &speakers.speakers {
             let (tint, _) = speaker_tint(Some(speaker.id));
             let id = speaker.id;
@@ -10842,6 +10843,8 @@ impl AppWindow {
             let mut detail = share(speaker.talk_ms);
             if speaker.recognized {
                 detail.push_str(" · recognized by voice");
+            } else if speaker.from_call {
+                detail.push_str(" · named from the call");
             }
             let mut entry = div()
                 .px_4()
@@ -13448,7 +13451,7 @@ fn format_count(count: usize) -> String {
 
 /// Hello's release number, shown in the app and used for updates. Keep it equal to
 /// CFBundleShortVersionString in app/Info.plist and the version in Cargo.toml.
-pub(crate) const APP_VERSION: &str = "1.1.3";
+pub(crate) const APP_VERSION: &str = "1.1.4";
 
 /// Hello's logo for the top of the sidebar: the app icon's body without its shadow margin
 /// (`branding/make-icon.py` draws it). Decoded once and shared, so the window doesn't redo

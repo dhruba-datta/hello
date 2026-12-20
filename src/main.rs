@@ -66,6 +66,7 @@ mod meeting;
 mod meeting_context;
 #[cfg(target_os = "macos")]
 mod meeting_detection;
+mod meeting_echo;
 mod meeting_summary;
 #[cfg(target_os = "macos")]
 mod meeting_watcher;
@@ -87,6 +88,8 @@ mod permission_guide;
 mod personal_commands;
 #[cfg(target_os = "macos")]
 mod polish;
+#[cfg(target_os = "macos")]
+mod polish_ahead;
 #[cfg(target_os = "macos")]
 mod recognition;
 #[cfg(target_os = "macos")]
@@ -426,6 +429,12 @@ fn main() -> Result<()> {
             preview_dictation,
         } => {
             let _instance = instance::acquire("listener")?;
+            if let Err(error) = events::EventLog::start_fresh(&event_path) {
+                tracing::warn!(%error, "could not empty the old event log");
+            }
+            if let Err(error) = app_paths::trim_process_log() {
+                tracing::warn!(%error, "could not shorten the process log");
+            }
             let launch = if preview_dictation {
                 meeting_watcher::Launch::DictationHudPreview
             } else {

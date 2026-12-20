@@ -21,6 +21,7 @@ use crate::gguf_session::OfflineGgufSession;
 use crate::history::{History, HistoryDraft, HistoryKind};
 use crate::meeting::{self, TranscriptEntry, TranscriptPublication};
 use crate::paste::{PasteMode, Paster};
+use crate::polish_ahead::Ahead;
 use crate::suppression::InputActivity;
 use crate::transcription::WarmTranscriber;
 use crate::transcription_models::{
@@ -98,9 +99,14 @@ struct InferenceJob {
     context: ContextSnapshot,
     selection: TranscriptionSelection,
     second_language: Option<SecondLanguage>,
+    ahead: Option<Arc<Ahead>>,
 }
 
 enum InferenceCommand {
+    /// Wake the model after a pause, while the owner is still speaking.
+    Warm,
+    /// A piece of the recording still going on, for AI polish's head start.
+    Ahead(Arc<Ahead>, Vec<f32>),
     Reload(TranscriptionSelection, Option<SecondLanguage>),
     Transcribe(Box<InferenceJob>),
 }
@@ -112,6 +118,7 @@ struct ProcessorJob {
     text: String,
     context: ContextSnapshot,
     timings: JobTimings,
+    ahead: Option<Arc<Ahead>>,
 }
 
 /// Pipeline timings carried from inference through output for the final log.
@@ -221,6 +228,8 @@ pub struct DictationWorker {
     output_jobs: Option<SyncSender<OutputJob>>,
     events: Receiver<WorkerEvent>,
     state: Arc<Mutex<WorkerState>>,
+    /// The head start of the recording going on now.
+    ahead: Mutex<Option<Arc<Ahead>>>,
     inference_worker: Option<thread::JoinHandle<()>>,
     processor_workers: Vec<thread::JoinHandle<()>>,
     output_worker: Option<thread::JoinHandle<()>>,
@@ -256,7 +265,7 @@ impl DictationWorker {
         history: Option<History>,
     ) -> Self {
         const PROCESSOR_WORKERS: usize = 2;
-        let (inference_jobs, inference_receiver) = mpsc::sync_channel::<InferenceCommand>(2);
+        let (inference_jobs, inference_receiver) = mpsc::sync_channel::<InferenceCommand>(3);
         let (processor_jobs, processor_receiver) = mpsc::sync_channel::<ProcessorJob>(4);
         let (output_jobs, output_receiver) = mpsc::sync_channel::<OutputJob>(8);
         let (event_sender, events) = mpsc::channel();
@@ -297,6 +306,7 @@ impl DictationWorker {
             output_jobs: Some(output_jobs),
             events,
             state,
+            ahead: Mutex::new(None),
             inference_worker: Some(inference_worker),
             processor_workers,
             output_worker: Some(output_worker),
@@ -318,6 +328,17 @@ impl DictationWorker {
         let control = Arc::new(JobControl::default());
         let (_, selection) = crate::app_settings::transcription_selection();
         let second_language = crate::app_settings::second_language();
+        let ahead = self
+            .current_ahead()
+            .take()
+            .inspect(|ahead| ahead.close())
+            .filter(|_| {
+                protocol.is_none()
+                    && matches!(
+                        target,
+                        TranscriptionTarget::Paste | TranscriptionTarget::Send
+                    )
+            });
         self.inference_jobs
             .as_ref()
             .ok_or("dictation worker is unavailable")?
@@ -331,6 +352,7 @@ impl DictationWorker {
                 context,
                 selection,
                 second_language,
+                ahead,
             })))
             .map(|()| {
                 state.next_sequence += 1;
@@ -340,12 +362,58 @@ impl DictationWorker {
             .map_err(queue_error)
     }
 
+    fn current_ahead(&self) -> std::sync::MutexGuard<'_, Option<Arc<Ahead>>> {
+        self.ahead.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    /// Called when a dictation by shortcut starts: long ones get AI polish's head start.
+    /// Not while a second language is listened for, which needs the whole recording.
+    pub fn begin_ahead(&self) {
+        let one_language = crate::app_settings::second_language()
+            .is_none_or(|second| second.routing == LanguageRouting::Main);
+        let ahead = (one_language && crate::polish::ready()).then(|| Arc::new(Ahead::new()));
+        if let Some(previous) = std::mem::replace(&mut *self.current_ahead(), ahead) {
+            previous.close();
+        }
+    }
+
+    /// Called when a dictation is cancelled: nothing more is done for it.
+    pub fn end_ahead(&self) {
+        if let Some(ahead) = self.current_ahead().take() {
+            ahead.close();
+        }
+    }
+
+    /// Called while recording: hands over what was said since the last piece, at a pause.
+    pub fn work_ahead(
+        &self,
+        piece: impl FnOnce(usize) -> Result<Option<(Vec<f32>, usize)>>,
+    ) -> Result<()> {
+        let Some(ahead) = self.current_ahead().clone() else {
+            return Ok(());
+        };
+        if let Some(from) = ahead.due()
+            && let Some((samples, through)) = piece(from)?
+            && let Some(inference_jobs) = &self.inference_jobs
+            && inference_jobs
+                .try_send(InferenceCommand::Ahead(ahead.clone(), samples))
+                .is_ok()
+        {
+            ahead.taken_through(through);
+        }
+        Ok(())
+    }
+
+    /// Called when a dictation starts: reads the clipboard ahead and wakes the model.
     pub fn prepare_paste(&self) {
         let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         if !state.jobs.is_empty() || state.pending_pastes > 0 {
             return;
         }
         drop(state);
+        if let Some(inference_jobs) = &self.inference_jobs {
+            let _ = inference_jobs.try_send(InferenceCommand::Warm);
+        }
         let Some(output_jobs) = &self.output_jobs else {
             return;
         };
@@ -439,7 +507,11 @@ fn run_output_worker(
     events: &mpsc::Sender<WorkerEvent>,
 ) {
     let mut paster = Paster::new(activity);
-    let mut last_transcript = None;
+    // "Paste last" also works right after Hello restarts.
+    let mut last_transcript = history
+        .as_ref()
+        .and_then(|history| history.search("").into_iter().next())
+        .map(|entry| entry.final_text);
     let mut meeting_cursor = MeetingPasteCursor::default();
     let mut ordered = OrderedOutputs::default();
     while let Ok(job) = jobs.recv() {
@@ -633,10 +705,18 @@ fn process_job_text(
         processing();
     }
     let polished = polishing
-        .then(|| crate::polish::polish(&text, &job.context))
+        .then(|| crate::polish::polish(&text, &job.context, job.ahead.as_deref()))
         .flatten();
     let (text, polish_observation) = match polished {
-        Some(polished) => (polished.text.unwrap_or(text), Some(polished.observation)),
+        Some(polished) => {
+            let text = match polished.text {
+                Some(polished) if crate::app_settings::smart_editing().end_with_period => {
+                    crate::smart_editing::mark_question(&polished)
+                }
+                polished => polished.unwrap_or(text),
+            };
+            (text, Some(polished.observation))
+        }
         None => (text, None),
     };
     // The personal dictionary fixes names for every model; snippets only expand
@@ -649,6 +729,11 @@ fn process_job_text(
     }
     processed
 }
+
+/// After this long without a dictation macOS may have moved the model out of fast memory.
+/// On the owner's Mac the first dictation after an hour then took 4 to 9 s to recognise,
+/// so the model runs once on silence while the owner speaks.
+const WARM_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
 
 fn run_inference_worker(
     commands: Receiver<InferenceCommand>,
@@ -669,8 +754,45 @@ fn run_inference_worker(
     };
     let mut languages = SecondLanguageModels::default();
     languages.prepare(crate::app_settings::second_language().as_ref());
+    let mut last_used = Instant::now();
+    let (ahead_pieces, pieces) = mpsc::channel::<(Arc<Ahead>, String)>();
+    thread::spawn(move || {
+        for (ahead, piece) in pieces {
+            ahead.add(&piece);
+        }
+    });
     while let Ok(command) = commands.recv() {
         let job = match command {
+            InferenceCommand::Ahead(ahead, samples) => {
+                if !ahead.is_closed() {
+                    match transcriber
+                        .activate(&crate::app_settings::transcription_selection().1)
+                        .and_then(|transcriber| transcriber.transcribe(samples))
+                    {
+                        Ok(text) => {
+                            let _ = ahead_pieces.send((ahead, text));
+                        }
+                        Err(error) => tracing::warn!(%error, "could not work ahead"),
+                    }
+                    last_used = Instant::now();
+                }
+                continue;
+            }
+            InferenceCommand::Warm => {
+                if last_used.elapsed() >= WARM_AFTER {
+                    let started = Instant::now();
+                    if let Err(error) = transcriber.warm() {
+                        tracing::warn!(%error, "could not wake the transcription model");
+                    }
+                    tracing::info!(
+                        idle_s = last_used.elapsed().as_secs(),
+                        warm_ms = started.elapsed().as_millis(),
+                        "woke the transcription model"
+                    );
+                    last_used = Instant::now();
+                }
+                continue;
+            }
             InferenceCommand::Reload(selection, second_language) => {
                 if let Err(error) = transcriber.activate(&selection) {
                     let _ = events.send(WorkerEvent::ModelFailed(error.to_string()));
@@ -793,6 +915,7 @@ fn run_inference_worker(
                 tracing::warn!(%error, "could not save language sample");
             }
         }
+        last_used = Instant::now();
         let timings = JobTimings {
             total_started,
             queue_ms,
@@ -819,6 +942,7 @@ fn run_inference_worker(
                         text,
                         context: job.context,
                         timings,
+                        ahead: job.ahead,
                     })
                     .is_err()
                 {
@@ -912,7 +1036,7 @@ fn finish_output(
                     paste("", PasteMode::Send, &commit).map_err(|error| error.to_string())?;
                 } else if !completed.text.trim().is_empty() {
                     let commit = || control.begin_output();
-                    match target {
+                    let pasted = match target {
                         TranscriptionTarget::Paste => {
                             paste(&completed.text, PasteMode::Continue, &commit)
                         }
@@ -922,8 +1046,12 @@ fn finish_output(
                         TranscriptionTarget::Service => commit()
                             .then_some(())
                             .ok_or_else(|| eyre!("dictation was cancelled")),
+                    };
+                    if control.is_cancelled() {
+                        return Err("dictation was cancelled".into());
                     }
-                    .map_err(|error| error.to_string())?;
+                    // The words are kept even when the paste failed, so they can be
+                    // pasted again or copied from History.
                     if matches!(
                         target,
                         TranscriptionTarget::Paste | TranscriptionTarget::Send
@@ -932,6 +1060,16 @@ fn finish_output(
                     }
                     if let Some(history) = history {
                         record_history(history, target, &completed);
+                    }
+                    if let Err(error) = pasted {
+                        if !matches!(target, TranscriptionTarget::Service) {
+                            crate::notice::show(
+                                crate::desktop_ui::Glyph::Copy,
+                                "Couldn't paste here",
+                                "Your dictation is saved. Paste it with Paste last dictation, or copy it from History.",
+                            );
+                        }
+                        return Err(error.to_string());
                     }
                 }
                 tracing::info!(
@@ -978,8 +1116,7 @@ fn finish_output(
     }
 }
 
-/// Record one successfully pasted result. History failures must never fail
-/// the paste that already happened.
+/// Record one finished dictation. History failures must never fail the paste.
 fn record_history(history: &History, target: TranscriptionTarget, completed: &CompletedTranscript) {
     let kind = match target {
         TranscriptionTarget::Paste => HistoryKind::Dictation,
@@ -1180,7 +1317,9 @@ const MIN_DETECTION_MS: u64 = 900;
 
 impl SecondLanguageModels {
     fn prepare(&mut self, second: Option<&SecondLanguage>) {
-        let Some(second) = second else {
+        // With dictation set to the main language only, neither model is used: they are
+        // loaded when the owner switches.
+        let Some(second) = second.filter(|second| second.routing != LanguageRouting::Main) else {
             *self = Self::default();
             return;
         };
@@ -1421,12 +1560,7 @@ fn transcribe_main_span(
         };
         let replacement = second.transcribe(audio.to_vec())?;
         tracing::info!(
-            heard = timed.words[first..=last]
-                .iter()
-                .map(|word| word.text.as_str())
-                .collect::<Vec<_>>()
-                .join(" "),
-            replacement,
+            words = last + 1 - first,
             "re-transcribed a second-language phrase"
         );
         out.extend(
@@ -1991,6 +2125,7 @@ mod tests {
                 prepare_ms: 0,
                 inference_ms: 0,
             },
+            ahead: None,
         }
     }
 
@@ -2214,6 +2349,7 @@ mod tests {
                 jobs: BTreeMap::from([(DictationJobId(0), Arc::new(JobControl::default()))]),
                 pending_pastes: 0,
             })),
+            ahead: Mutex::new(None),
             inference_worker: None,
             processor_workers: Vec::new(),
             output_worker: None,
@@ -2423,6 +2559,148 @@ mod tests {
                 std::fs::remove_file(path).unwrap();
             }
         }
+    }
+
+    /// Replays recordings of 30 s and more (`HELLO_LONG_DICTATIONS`, a folder of 16 kHz
+    /// WAVs) as if they were being spoken, and compares the time after the key is released
+    /// and the text, without and with the head start. Needs the models and
+    /// HELLO_POLISH_SERVER.
+    #[test]
+    #[ignore]
+    fn replays_long_dictations_with_a_head_start() {
+        let directory = std::env::var("HELLO_LONG_DICTATIONS").unwrap();
+        let _ = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_env_filter("voice_control::polish=info,voice_control::polish_ahead=info")
+            .try_init();
+        crate::polish::refresh_model_state();
+        crate::polish::apply_settings(crate::polish::PolishSettings {
+            enabled: true,
+            length: crate::polish::PolishLength::Any,
+            ..Default::default()
+        });
+        assert!(crate::polish::ready());
+        let context = crate::context::ContextSnapshot::capture().unwrap_or_default();
+        let tone = crate::polish::tone_for(&context);
+        crate::polish::polish_text("so this is um a warm up please", tone).unwrap();
+        let mut transcriber = WarmTranscriber::default();
+        transcriber
+            .activate(&TranscriptionSelection::default())
+            .unwrap();
+        let mut paths: Vec<_> = std::fs::read_dir(directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|extension| extension == "wav"))
+            .collect();
+        paths.sort();
+        let edit = |text: &str| {
+            crate::smart_editing::apply(text, crate::smart_editing::SmartEditing::default())
+        };
+        for path in paths {
+            let mut reader = hound::WavReader::open(&path).unwrap();
+            let samples: Vec<f32> = match reader.spec().sample_format {
+                hound::SampleFormat::Float => reader.samples::<f32>().map(Result::unwrap).collect(),
+                hound::SampleFormat::Int => reader
+                    .samples::<i16>()
+                    .map(|sample| f32::from(sample.unwrap()) / 32_768.0)
+                    .collect(),
+            };
+            let seconds = samples.len() / 16_000;
+            if seconds < 30 {
+                continue;
+            }
+            let mut transcribe = |samples: &[f32]| {
+                transcriber
+                    .activate(&TranscriptionSelection::default())
+                    .unwrap()
+                    .transcribe(samples.to_vec())
+                    .unwrap()
+            };
+            let ahead = Ahead::new();
+            let (mut from, mut pieces, mut busy_until) = (0, 0, 0.0_f32);
+            for now in 1..seconds {
+                // A piece still being worked on keeps the next one waiting, as in the app.
+                if (now as f32) < busy_until {
+                    continue;
+                }
+                let Some(cut) =
+                    crate::dictation::latest_pause(&samples[from..now * 16_000], 160_000)
+                else {
+                    continue;
+                };
+                let started = Instant::now();
+                ahead.add(&transcribe(&samples[from..from + cut]));
+                busy_until = now as f32 + started.elapsed().as_secs_f32();
+                from += cut;
+                pieces += 1;
+            }
+            let recognised = Instant::now();
+            let text = edit(&transcribe(&samples));
+            let recognise_ms = recognised.elapsed().as_millis();
+            let started = Instant::now();
+            let whole = crate::polish::polish(&text, &context, None).and_then(|done| done.text);
+            let whole_ms = started.elapsed().as_millis();
+            let started = Instant::now();
+            let quick =
+                crate::polish::polish(&text, &context, Some(&ahead)).and_then(|done| done.text);
+            let quick_ms = started.elapsed().as_millis();
+            println!(
+                "\n== {seconds} s, {} words, {pieces} pieces: recognise {recognise_ms} ms, \
+                 polish {whole_ms} ms -> {quick_ms} ms\nWHOLE {whole:?}\nAHEAD {quick:?}",
+                text.split_whitespace().count()
+            );
+        }
+        crate::polish::stop_server();
+    }
+
+    #[test]
+    fn a_failed_paste_keeps_the_dictation() {
+        use crate::history::{HistoryRetention, HistoryStore};
+
+        let path = std::env::temp_dir().join(format!(
+            "hello-failed-paste-{}-{}.json",
+            std::process::id(),
+            crate::history::now_ms()
+        ));
+        let history = History::new(HistoryStore::open(
+            path.clone(),
+            HistoryRetention::Forever,
+            crate::history::now_ms(),
+        ));
+        let mut last_transcript = None;
+        let event = finish_output(
+            OutputJob::Completed {
+                job_id: DictationJobId(0),
+                control: Arc::new(JobControl::default()),
+                target: TranscriptionTarget::Paste,
+                result: Box::new(Ok(CompletedTranscript {
+                    text: "words worth keeping".into(),
+                    raw: "words worth keeping".into(),
+                    application: None,
+                    timings: JobTimings {
+                        total_started: Instant::now(),
+                        queue_ms: 0,
+                        audio_ms: 1_000,
+                        prepare_ms: 0,
+                        inference_ms: 0,
+                    },
+                    processing: None,
+                })),
+            },
+            &mut |_, _, _| Err(eyre!("could not press the keys")),
+            &mut last_transcript,
+            &mut MeetingPasteCursor::default(),
+            Some(&history),
+        );
+        assert!(matches!(
+            event,
+            WorkerEvent::Completed { result: Err(_), .. }
+        ));
+        assert_eq!(last_transcript.as_deref(), Some("words worth keeping"));
+        assert_eq!(history.search("")[0].final_text, "words worth keeping");
+        drop(history);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

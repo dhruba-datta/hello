@@ -526,17 +526,17 @@ pub fn run(shutdown: &'static AtomicBool, launch: Launch) -> Result<()> {
                     // The sidebar's pages, in its order, then the Settings sheet's tabs.
                     MenuItem::action("Home", crate::app_window::ShowHome),
                     MenuItem::action("Notetaker", crate::app_window::ShowNotetaker),
-                    MenuItem::action("Insights", crate::app_window::ShowProfile),
                     MenuItem::action("Dictionary", crate::app_window::ShowDictionary),
+                    MenuItem::action("Typing Suggestions", crate::app_window::ShowTyping),
+                    MenuItem::action("Insights", crate::app_window::ShowProfile),
                     MenuItem::action("History", crate::app_window::ShowHistory),
-                    MenuItem::action("Modes", crate::app_window::ShowModes),
-                    MenuItem::action("Commands", crate::app_window::ShowCommands),
-                    MenuItem::action("Typing", crate::app_window::ShowTyping),
                     MenuItem::separator(),
                     MenuItem::action("General", crate::app_window::ShowGeneral),
                     MenuItem::action("Dictation", crate::app_window::ShowSettings),
                     MenuItem::action("Appearance", crate::app_window::ShowAppearance),
                     MenuItem::action("Sounds", crate::app_window::ShowSounds),
+                    MenuItem::action("Modes", crate::app_window::ShowModes),
+                    MenuItem::action("Voice Commands", crate::app_window::ShowCommands),
                 ],
             },
             Menu {
@@ -597,8 +597,8 @@ pub fn run(shutdown: &'static AtomicBool, launch: Launch) -> Result<()> {
             Menu {
                 name: "Notetaker".into(),
                 items: vec![
-                    MenuItem::action("Take Meeting Notes", crate::app_window::StartMeetingNotes),
-                    MenuItem::action("Stop & Save Notes", crate::app_window::StopMeetingNotes),
+                    MenuItem::action("Take Notes", crate::app_window::StartMeetingNotes),
+                    MenuItem::action("Stop Notes", crate::app_window::StopMeetingNotes),
                     MenuItem::separator(),
                     MenuItem::action("Open Notetaker", crate::app_window::ShowNotetaker),
                     MenuItem::separator(),
@@ -814,8 +814,8 @@ async fn drive_ui(
                 let overlay = typing_overlay
                     .get_or_insert_with(|| crate::typing_overlay::TypingOverlay::new(mtm));
                 match command {
-                    crate::typing::OverlayCommand::Show { text, caret } => {
-                        overlay.show(&text, caret, mtm)
+                    crate::typing::OverlayCommand::Show { text, caret, kind } => {
+                        overlay.show(&text, caret, kind, mtm)
                     }
                     crate::typing::OverlayCommand::Hide => overlay.hide(),
                 }

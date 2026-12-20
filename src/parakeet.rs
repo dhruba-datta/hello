@@ -836,6 +836,12 @@ fn run_inference_worker(
         let prepare_started = Instant::now();
         let clip_samples = job.clip.into_transcription_samples();
         crate::dictation_diagnostics::persist(&clip_samples);
+        let loudness = matches!(
+            job.target,
+            TranscriptionTarget::Paste | TranscriptionTarget::Send
+        )
+        .then(|| crate::dictation::loudness(&clip_samples))
+        .flatten();
         let prepare_ms = prepare_started.elapsed().as_millis();
         let kept_samples = collecting.then(|| clip_samples.clone());
         let inference_started = Instant::now();
@@ -881,6 +887,7 @@ fn run_inference_worker(
             corrected
         })
         .map_err(|error| error.to_string());
+        crate::dictation::note_quiet_speech(loudness, audio_ms);
         if let (Some(samples), Ok(text)) = (&kept_samples, &result) {
             let ms = |sample: usize| (sample / 16) as u64;
             let record = crate::language_samples::SampleRecord {

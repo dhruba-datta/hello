@@ -15,6 +15,7 @@ pub enum Key {
     Right,
     Enter,
     Escape,
+    Backspace,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -275,6 +276,7 @@ pub fn post_repeated_shortcut(key: Key, modifiers: Modifiers, count: u8) -> Resu
         Key::Right => 124,
         Key::Enter => 36,
         Key::Escape => 53,
+        Key::Backspace => 51,
     };
     let modifiers = [
         (Modifiers::COMMAND, COMMAND_FLAG, COMMAND_KEY_CODE),

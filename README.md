@@ -82,12 +82,17 @@ The screenshots use sample data.
 - **Stuck keys:** after each dictation Hello releases modifier keys that macOS still thinks are
   held, so a swallowed key-up never leaves Option or Command stuck.
 
-### Hello Type (typing suggestions)
-Hello is for typing too. Turn on **Typing → Suggest while typing** and Hello learns the words
+### Typing suggestions
+Hello is for typing too. Turn on **Writing → Typing suggestions → Suggest while typing** and Hello learns the words
 and phrases you type, in any app, and suggests the next ones as grey text at the cursor.
 Press **Tab** to accept, or keep typing. It starts silent: a fresh install suggests nothing
 until it has seen how you write, and it only offers words it has seen you use often.
 - Learns from your typing (switchable) and from your dictations; English, Bangla or mixed.
+- **Check grammar** (needs AI polish): when you stop typing, Hello checks the sentence before
+  the cursor with the AI model on your Mac and shows the fix. **Tab** uses it. A sentence that
+  is right, or only lacks a capital or a full stop, is left alone.
+- **Finish my sentence** (needs AI polish): press **⌥Tab** and the AI writes the rest of your
+  sentence. **Tab** uses it.
 - Everything stays in `typing-model.json` on your Mac. Password fields are never read, Hello
   pauses while another app holds secure input, and **Forget everything** moves the learned
   model to the Trash.
@@ -103,12 +108,12 @@ Names and terms Hello should get right, and short phrases that paste a saved tex
 - **Snippets:** mark an entry as a snippet, say its phrase ("my sign-off"), and Hello pastes the
   saved text instead. Works for a whole dictation or one sentence of it.
 - **Star** the entries that matter most; they go first in the recognition hints.
-- **Learns from your fixes:** when you correct a name right after dictating it ("Druba" to
-  "Dhruba"), Hello adds it to the dictionary, marked ✦ under Learned. It reads only the field
-  you dictated into. Turn it off in Settings → Dictation → Learning.
+- **Learns from your fixes:** when you correct a name right after dictating it ("Annika" to
+  "Anika"), Hello adds it to the dictionary, marked ✦ under Learned. It reads only the field
+  you dictated into. Turn it off in Settings → Advanced → Learning.
 - **Names on screen (optional):** while you dictate, Hello reads the names in the front window
   so it spells them right.
-- Snippets have their own page.
+- Snippets are a tab of the Dictionary page.
 
 ### Transforms
 Select text in any app and press ⌥1 to ⌥9: the AI model on your Mac rewrites it in place
@@ -167,15 +172,15 @@ runs `Hello mcp` on your Mac; Hello opens no network connection for it.
   meeting in the box under it.
 - Search all notes, see today's calendar events with a Take notes button, and press **⌥M** to
   start or stop notes (change it in Settings → Dictation → Shortcuts).
-- Summary, Transcript, My notes and Overview tabs. Copy, **Export** as Markdown to Downloads,
-  or move a meeting to the Trash.
+- Summary, Transcript, My notes and Details tabs. Copy; the ⋯ menu has **Export** as Markdown
+  to Downloads, Show files, and Delete (moves the meeting to the Trash).
 
 ### Modes
-Per-app and per-website behaviour: word replacements and text transformations that apply only
+Per-app and per-website behaviour: word replacements and text rules that apply only
 in the apps and sites you choose (for example, different spellings in Slack and in your code
 editor).
 
-### Voice Commands (optional, off by default)
+### Voice commands (optional, off by default)
 Say commands such as "open Safari". Uses a small local model. You can write your own commands
 in TypeScript; they run with [Bun](https://bun.sh).
 
@@ -226,34 +231,36 @@ and drag Hello into Applications (or build it from source, below). Then:
 ### Updates
 Hello checks for updates once a day. When one is ready it shows what's new; confirm, and it
 downloads, installs and reopens. Check by hand from the menu bar icon → **Check for Updates…**,
-or Settings → Account. Updates are signed (Ed25519) and verified before they install.
+or Settings → General. Updates are signed (Ed25519) and verified before they install.
 
 ## Using Hello
 
-The sidebar holds your pages, in groups. Your profile, Help and Settings are at the bottom.
-Settings (or ⌘,) open as a sheet over the page you are on. A meeting, dictation or mode opens
-on its own page; Back or Esc returns to the list.
+The sidebar holds your pages in three groups: **Overview** (Home, Notetaker, History, Insights),
+**Your words** (Dictionary, Modes) and **Tools** (Writing, Voice commands). Your profile, Help and
+Settings are at the bottom. Settings (or ⌘,) open as a sheet over the page you are on. A meeting,
+dictation, mode or command opens on its own page; Back or Esc returns to the list. Less used
+actions are in a ⋯ menu.
 
 | Where | What you can do |
 |-------|-----------------|
 | **Home** | Your meetings and your newest dictations |
 | **Notetaker** | Meeting detection, calendar, speaker recognition, and all meeting notes |
+| **History** | Past dictations; the ⋯ menu sets how long they are kept and clears them |
 | **Insights** | Your dictation stats, streaks, apps and languages |
-| **Dictionary** | Words Hello should know, "often heard as" corrections, learned words |
-| **Snippets** | Phrases that paste a saved text |
-| **Transforms** | ⌥1 to ⌥9 rewrites of selected text, rewrite by voice |
-| **History** | Past dictations |
-| **Modes** | Per-app replacements and transformations |
-| **Commands** | Voice Commands (optional) |
-| **Typing** | Hello Type: suggestions while typing, what Hello has learned, Forget everything |
-| Settings → **General** | Open at login, menu bar and Dock icons, AI apps |
-| Settings → **Dictation** | Speech model, microphone, shortcuts, recording behaviour, smart editing, learning, AI polish and its style per kind of app, languages |
+| **Dictionary** | Words, Learned and Snippets tabs: words Hello should know, "often heard as" corrections, phrases that paste a saved text |
+| **Modes** | Per-app replacements and text rules |
+| **Writing** | Transforms (⌥1 to ⌥9 rewrites of selected text, rewrite by voice) and Typing suggestions (next words, Check grammar, Finish my sentence with ⌥Tab) |
+| **Voice commands** | Commands you say (optional), and your own commands |
+| Settings → **General** | Open at login, menu bar and Dock icons, AI apps, version and updates |
+| Settings → **Dictation** | Speech model, microphone, languages, shortcuts (click the keys to change them; ⋯ to test or turn off), other sound while dictating, AI polish |
 | Settings → **Appearance** | Light / Dark / Auto, recording indicator position and style |
 | Settings → **Sounds** | Sound theme and volume |
-| Settings → **Account** | Your display name, version and updates |
+| Settings → **Advanced** | Smart editing, learning, microphone mode |
+| Settings → **Account** | Your display name |
 
-Keyboard: ⌘0 Insights, ⌘1 General, ⌘2 Dictation, ⌘3 Dictionary, ⌘4 Modes, ⌘5 Commands,
-⌘6 Typing, ⌘7 Notetaker, ⌘8 History, ⌘9 Appearance, ⌘, Settings. Esc closes the Settings sheet.
+Keyboard: ⌘0 Insights, ⌘1 General, ⌘2 Dictation, ⌘3 Dictionary, ⌘4 Modes, ⌘5 Voice commands,
+⌘6 Typing suggestions, ⌘7 Notetaker, ⌘8 History, ⌘9 Appearance, ⌘, Settings. Esc closes the
+Settings sheet.
 
 ## Speech models
 
@@ -376,8 +383,9 @@ src/                      Rust source (one crate, binary "voice-control")
   transcription*.rs       Model catalog, downloads and transcription service
   smart_editing.rs        Filler removal, "scratch that", lists, line breaks, Bangla digits
   dictionary.rs           Personal dictionary: hints, corrections and snippets
-  typing.rs               Hello Type: watches typing, learns, suggests; typing_model.rs is the
-                          word model and typing_overlay.rs the panel at the caret
+  typing.rs               Typing suggestions: watches typing, learns, suggests; typing_model.rs is the
+                          word model, typing_ai.rs the grammar check and Finish my sentence, and
+                          typing_overlay.rs the panel at the caret
   notice.rs               Short notices (paste check, secure input)
   meeting*.rs             Notetaker: detection, recording, transcripts
   meeting_context.rs      Where a meeting is (platform, app, profile, link)
@@ -385,7 +393,7 @@ src/                      Rust source (one crate, binary "voice-control")
   speakers.rs             On-device speaker separation and recognition
   language_samples.rs     Optional "Help tune Bangla" recordings
   history.rs              History, Home and Insights statistics
-  commands.rs             Voice Commands
+  commands.rs             Voice commands
 app/                      Info.plist and entitlements
 native/                   Permission guide (Objective-C)
 resources/                Sounds

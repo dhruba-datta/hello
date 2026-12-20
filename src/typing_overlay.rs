@@ -4,12 +4,13 @@
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_app_kit::{
-    NSBackingStoreType, NSColor, NSEvent, NSFont, NSPanel, NSScreen, NSStatusWindowLevel,
-    NSTextField, NSView, NSWindowCollectionBehavior, NSWindowStyleMask,
+    NSBackingStoreType, NSColor, NSEvent, NSFont, NSLineBreakMode, NSPanel, NSScreen,
+    NSStatusWindowLevel, NSTextField, NSView, NSWindowCollectionBehavior, NSWindowStyleMask,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
 use crate::accessibility::ScreenRect;
+use crate::typing::SuggestionKind;
 
 const PADDING_X: f64 = 10.0;
 const PADDING_Y: f64 = 5.0;
@@ -66,11 +67,35 @@ impl TypingOverlay {
         }
     }
 
-    pub fn show(&mut self, text: &str, caret: Option<ScreenRect>, mtm: MainThreadMarker) {
-        self.apply_theme();
-        self.label
-            .setStringValue(&NSString::from_str(&format!("{text}  \u{21e5}")));
-        self.label.sizeToFit();
+    pub fn show(
+        &mut self,
+        text: &str,
+        caret: Option<ScreenRect>,
+        kind: SuggestionKind,
+        mtm: MainThreadMarker,
+    ) {
+        self.apply_theme(kind);
+        // A fix or a finished sentence can be long, so it wraps; a few words stay on one line.
+        let (shown, lines) = match kind {
+            SuggestionKind::Next => (format!("{text}  \u{21e5}"), 1),
+            SuggestionKind::Fix => (format!("Fix: {text}  \u{21e5}"), 3),
+            SuggestionKind::Finish => (format!("{text}  \u{21e5}"), 3),
+            SuggestionKind::Note => (text.to_string(), 1),
+        };
+        self.label.setStringValue(&NSString::from_str(&shown));
+        self.label.setMaximumNumberOfLines(lines);
+        self.label.setLineBreakMode(if lines > 1 {
+            NSLineBreakMode::ByWordWrapping
+        } else {
+            NSLineBreakMode::ByTruncatingTail
+        });
+        let text_width = MAX_WIDTH - 2.0 * PADDING_X;
+        self.label.setPreferredMaxLayoutWidth(text_width);
+        let fitted = self.label.sizeThatFits(NSSize::new(text_width, 400.0));
+        self.label.setFrameSize(NSSize::new(
+            fitted.width.min(text_width).ceil(),
+            fitted.height.ceil(),
+        ));
         let label_frame = self.label.frame();
         let width = (label_frame.size.width + 2.0 * PADDING_X).min(MAX_WIDTH);
         let height = label_frame.size.height + 2.0 * PADDING_Y;
@@ -151,9 +176,9 @@ impl TypingOverlay {
         NSPoint::new(x, top)
     }
 
-    fn apply_theme(&self) {
+    fn apply_theme(&self, kind: SuggestionKind) {
         let light = crate::desktop_ui::is_light();
-        let (background, border, text) = if light {
+        let (background, border, mut text) = if light {
             (
                 (0.98, 0.98, 0.98, 0.97),
                 (0.78, 0.78, 0.80, 1.0),
@@ -166,6 +191,14 @@ impl TypingOverlay {
                 (0.80, 0.80, 0.83, 1.0),
             )
         };
+        // A fix is something to read, so it is brighter than a grey suggestion.
+        if kind == SuggestionKind::Fix {
+            text = if light {
+                (0.10, 0.10, 0.12, 1.0)
+            } else {
+                (0.95, 0.95, 0.97, 1.0)
+            };
+        }
         self.label.setTextColor(Some(&color(text)));
         if let Some(view) = self.panel.contentView()
             && let Some(layer) = view.layer()

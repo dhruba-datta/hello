@@ -572,6 +572,69 @@ pub fn complete(
     Ok(text)
 }
 
+/// Why a quick request ([`quick_chat`]) gave no text.
+#[derive(Debug)]
+pub enum QuickError {
+    /// AI polish is off or its model isn't downloaded.
+    Unavailable,
+    /// The model isn't loaded yet; loading has started.
+    Loading,
+    Failed(String),
+}
+
+/// A short request while the owner types (a grammar check, finishing a sentence), with the
+/// given messages, at temperature 0. With `wait_for_load` off it doesn't wait for the model:
+/// when it isn't loaded yet, loading starts and the answer is [`QuickError::Loading`].
+pub fn quick_chat(
+    messages: Vec<serde_json::Value>,
+    max_tokens: usize,
+    timeout: Duration,
+    wait_for_load: bool,
+) -> Result<String, QuickError> {
+    if !ready() {
+        return Err(QuickError::Unavailable);
+    }
+    let port = if wait_for_load {
+        wait_until_ready(Instant::now() + START_TIMEOUT).ok_or(QuickError::Loading)?
+    } else {
+        let mut state = lock_state();
+        match state.server.as_mut() {
+            Some(server) => {
+                server.last_used = Instant::now();
+                server.port
+            }
+            None => {
+                drop(state);
+                prewarm();
+                return Err(QuickError::Loading);
+            }
+        }
+    };
+    let body = serde_json::json!({
+        "messages": messages,
+        "temperature": 0,
+        "max_tokens": max_tokens,
+        "chat_template_kwargs": {"enable_thinking": false},
+    });
+    let body = serde_json::to_vec(&body).map_err(|error| QuickError::Failed(error.to_string()))?;
+    let (status, response) = http(port, "POST", "/v1/chat/completions", &body, timeout)
+        .map_err(|error| QuickError::Failed(error.to_string()))?;
+    if status != 200 {
+        return Err(QuickError::Failed(format!("status {status}")));
+    }
+    let reply: Reply =
+        serde_json::from_slice(&response).map_err(|error| QuickError::Failed(error.to_string()))?;
+    let choice = reply
+        .choices
+        .into_iter()
+        .next()
+        .ok_or_else(|| QuickError::Failed("no text".into()))?;
+    if choice.finish_reason.as_deref() == Some("length") {
+        return Err(QuickError::Failed("the answer was cut off".into()));
+    }
+    Ok(clean_reply(&choice.message.content))
+}
+
 /// Roughly how many model tokens `text` takes: English runs about four characters a token,
 /// Bangla closer to one and a half.
 pub fn estimated_tokens(text: &str) -> usize {
@@ -881,7 +944,7 @@ fn plain_words(lower: &str) -> Vec<String> {
 /// Whether the clean-up has fewer negations than were said. Saying the same one twice
 /// ("it won't it won't") counts once, "or not" at the end of a question is optional, and
 /// so is the "not" of a correction ("videos, sorry, not videos, photos").
-fn loses_a_negation(spoken: &str, polished: &str) -> bool {
+pub(crate) fn loses_a_negation(spoken: &str, polished: &str) -> bool {
     fn is_negation(word: &str) -> bool {
         matches!(
             word,
@@ -1415,7 +1478,7 @@ mod tests {
         assert!(!already_clean("Send the deck to Rina"));
         assert!(!already_clean("Hi there."));
         assert!(!already_clean(
-            "Send the deck to Rina before Friday and copy Tawhid on the thread too please."
+            "Send the deck to Rina before Friday and copy Tanvir on the thread too please."
         ));
         // Bangla is always polished: the model also tidies its script.
         assert!(!already_clean("আমি কাল আসবো।"));

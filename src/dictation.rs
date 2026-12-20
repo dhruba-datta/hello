@@ -362,6 +362,85 @@ pub fn warn_if_silent(clip: &DictationClip) {
     );
 }
 
+/// How loud speech was against the room's noise in a recording.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Loudness {
+    /// The loud end of the recording (85th percentile of 40 ms levels), in dBFS.
+    pub speech_db: f32,
+    /// How far that stands above the quiet end (10th percentile): the room's own noise.
+    pub above_noise_db: f32,
+}
+
+/// Measured on 40 of the owner's recordings: normal speech stands 10 to 13 dB above the
+/// room (never under 9.6), whispers made from the same recordings 1 to 5 dB. Speech that
+/// quiet and that close to the noise was whispered or far from the microphone.
+const WHISPER_ABOVE_NOISE_DB: f32 = 6.5;
+const WHISPER_SPEECH_DB: f32 = -33.0;
+/// Short recordings say too little about the room.
+const WHISPER_MIN_DURATION_MS: u64 = 1_500;
+/// The "spoke quietly" notice shows at most this often.
+const QUIET_NOTICE_GAP: Duration = Duration::from_secs(20 * 60);
+
+/// How loud the speech in 16 kHz `samples` was.
+pub fn loudness(samples: &[f32]) -> Option<Loudness> {
+    const FRAME: usize = 640;
+    let mut levels: Vec<f32> = samples
+        .chunks_exact(FRAME)
+        .map(|frame| {
+            let power = frame.iter().map(|sample| sample * sample).sum::<f32>() / FRAME as f32;
+            10.0 * (power + 1e-12).log10()
+        })
+        .collect();
+    if levels.len() < 10 {
+        return None;
+    }
+    levels.sort_by(f32::total_cmp);
+    let speech_db = levels[levels.len() * 85 / 100];
+    let noise_db = levels[levels.len() / 10];
+    Some(Loudness {
+        speech_db,
+        above_noise_db: speech_db - noise_db,
+    })
+}
+
+/// Whether a recording sounds whispered: quiet, and close to the room's noise.
+pub fn sounds_whispered(loudness: Loudness, duration_ms: u64) -> bool {
+    duration_ms >= WHISPER_MIN_DURATION_MS
+        && loudness.above_noise_db < WHISPER_ABOVE_NOISE_DB
+        && loudness.speech_db < WHISPER_SPEECH_DB
+}
+
+/// Tells the owner when a dictation was whispered or far from the microphone, which the
+/// speech model hears badly (about a quarter of the words wrong in tests, more the quieter
+/// it gets). Logs the levels, never the words.
+pub fn note_quiet_speech(loudness: Option<Loudness>, duration_ms: u64) {
+    let Some(loudness) = loudness else {
+        return;
+    };
+    if !sounds_whispered(loudness, duration_ms) {
+        return;
+    }
+    tracing::info!(
+        speech_db = loudness.speech_db.round(),
+        above_noise_db = loudness.above_noise_db.round(),
+        duration_ms,
+        "dictation sounded whispered"
+    );
+    static LAST_NOTICE: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    let mut last = LAST_NOTICE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if last.is_some_and(|at| at.elapsed() < QUIET_NOTICE_GAP) {
+        return;
+    }
+    *last = Some(std::time::Instant::now());
+    crate::notice::show(
+        crate::desktop_ui::Glyph::Mic,
+        "You spoke very quietly",
+        "Hello may miss words. When you whisper, hold the microphone closer.",
+    );
+}
+
 pub struct DictationClip {
     samples: Vec<f32>,
 }
@@ -798,6 +877,34 @@ fn samples_for(duration: Duration, sample_rate: u32) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn whispers_are_told_from_normal_speech() {
+        let rate = PARAKEET_SAMPLE_RATE as usize;
+        // Words at a normal level with quiet gaps, over room noise.
+        let speech = |level: f32, noise: f32| -> Vec<f32> {
+            (0..rate * 3)
+                .map(|index| {
+                    let hiss = if index % 2 == 0 { noise } else { -noise };
+                    let word = index % 8_000 < 5_600;
+                    hiss + if word && index % 4 < 2 {
+                        level
+                    } else if word {
+                        -level
+                    } else {
+                        0.0
+                    }
+                })
+                .collect()
+        };
+        let normal = loudness(&speech(0.03, 0.002)).unwrap();
+        assert!(!sounds_whispered(normal, 3_000), "{normal:?}");
+        let whispered = loudness(&speech(0.004, 0.003)).unwrap();
+        assert!(sounds_whispered(whispered, 3_000), "{whispered:?}");
+        // A short whisper says too little about the room.
+        assert!(!sounds_whispered(whispered, 1_000));
+        assert_eq!(loudness(&[0.0; 100]), None);
+    }
 
     #[test]
     fn only_a_second_of_true_silence_counts_as_no_sound() {

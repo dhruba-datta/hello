@@ -133,6 +133,7 @@ mod transcription_service;
 mod transforms;
 #[cfg(target_os = "macos")]
 mod typing;
+mod typing_ai;
 mod typing_model;
 #[cfg(target_os = "macos")]
 mod typing_overlay;
@@ -353,6 +354,7 @@ enum AppPreviewTarget {
     HudLab,
     Onboarding,
     Settings,
+    Advanced,
     General,
     Appearance,
     Sounds,
@@ -504,6 +506,7 @@ fn main() -> Result<()> {
                 | AppPreviewTarget::TranscriptionPicker => {
                     developer_control::DeveloperPane::Settings
                 }
+                AppPreviewTarget::Advanced => developer_control::DeveloperPane::Advanced,
                 AppPreviewTarget::General => developer_control::DeveloperPane::General,
                 AppPreviewTarget::Appearance => developer_control::DeveloperPane::Appearance,
                 AppPreviewTarget::Sounds => developer_control::DeveloperPane::Sounds,

@@ -173,13 +173,7 @@ pub fn install() -> Result<Receiver<StatusItemAction>> {
     let target = StatusItemTarget::new(actions, mtm);
     let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("Hello"));
 
-    let meeting_item = add_item(
-        &menu,
-        &target,
-        "Take Meeting Notes",
-        sel!(toggleMeetingNotes:),
-        mtm,
-    );
+    let meeting_item = add_item(&menu, &target, "Take Notes", sel!(toggleMeetingNotes:), mtm);
     set_icon(&meeting_item, icons::TAKE_NOTES);
     let notes_menu = add_submenu(&menu, "Past Notes", icons::PAST_NOTES, mtm);
     menu.addItem(&NSMenuItem::separatorItem(mtm));
@@ -198,15 +192,12 @@ pub fn install() -> Result<Receiver<StatusItemAction>> {
     set_icon(&shortcuts_item, icons::SHORTCUTS);
     let settings_item = add_item(&menu, &target, "Settings…", sel!(openSettings:), mtm);
     set_icon(&settings_item, icons::SETTINGS);
-    let models = NSMenu::initWithTitle(
-        NSMenu::alloc(mtm),
-        &NSString::from_str("Transcription Model"),
-    );
+    let models = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("Speech Model"));
     models.setAutoenablesItems(false);
     let heading = unsafe {
         NSMenuItem::initWithTitle_action_keyEquivalent(
             NSMenuItem::alloc(mtm),
-            &NSString::from_str("Transcription Model"),
+            &NSString::from_str("Speech Model"),
             None,
             &NSString::new(),
         )
@@ -389,11 +380,11 @@ pub fn update_extras(extras: MenuExtras) {
         controller
             .meeting_item
             .setTitle(&NSString::from_str(if extras.recording {
-                "Stop & Save Meeting Notes"
+                "Stop Notes"
             } else if extras.busy {
-                "Saving Meeting Notes…"
+                "Saving Notes…"
             } else {
-                "Take Meeting Notes"
+                "Take Notes"
             }));
         set_icon(
             &controller.meeting_item,

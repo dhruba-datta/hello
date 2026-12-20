@@ -367,7 +367,7 @@ pub(crate) fn render_transcription_picker<T: TranscriptionPickerDelegate>(
                             div()
                                 .text_size(px(15.0))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child("Local transcription"),
+                                .child("Speech model"),
                         )
                         .child(
                             compact_button(glyph(Glyph::Close, 13.0, MUTED))

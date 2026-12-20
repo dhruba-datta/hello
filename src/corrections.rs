@@ -2,7 +2,7 @@
 //!
 //! After a paste, Hello reads the same text field for a short while. When the owner
 //! changes a word of the pasted text into a close spelling (a name the model got wrong,
-//! "Druba" into "Dhruba"), the pair goes into the dictionary as a learned entry, so the
+//! "Annika" into "Anika"), the pair goes into the dictionary as a learned entry, so the
 //! next dictation writes it right. Only the field that received the paste is read, never a
 //! password field, and nothing leaves the Mac.
 //!
@@ -176,7 +176,7 @@ fn is_spelling_fix(old: &str, new: &str) -> bool {
     if old_lower.chars().next() != new_lower.chars().next() {
         return false;
     }
-    // Names are often heard as a different, similar name ("Todd" for "Tawhid"): when both
+    // Names are often heard as a different, similar name ("Tamir" for "Tanvir"): when both
     // words are capitalised, allow a bigger difference than for ordinary words.
     let names = new_length >= 4
         && old.chars().next().is_some_and(char::is_uppercase)
@@ -391,22 +391,22 @@ mod tests {
 
     #[test]
     fn a_fixed_name_is_learned() {
-        let before = "Notes: Please send the deck to Druba before lunch.";
-        let pasted = "Please send the deck to Druba before lunch.";
-        let after = "Notes: Please send the deck to Dhruba before lunch.";
+        let before = "Notes: Please send the deck to Annika before lunch.";
+        let pasted = "Please send the deck to Annika before lunch.";
+        let after = "Notes: Please send the deck to Anika before lunch.";
         assert_eq!(
             fixes(before, pasted, after),
-            vec![("Druba".to_string(), "Dhruba".to_string())]
+            vec![("Annika".to_string(), "Anika".to_string())]
         );
     }
 
     #[test]
     fn a_name_heard_as_another_name_is_learned() {
-        // Heard on the owner's Mac: "Tawhid" came out as "Todd".
-        let pasted = "My friend Todd sent the file today.";
+        // A name heard as another, similar name.
+        let pasted = "My friend Tamir sent the file today.";
         assert_eq!(
-            fixes(pasted, pasted, "My friend Tawhid sent the file today."),
-            vec![("Todd".to_string(), "Tawhid".to_string())]
+            fixes(pasted, pasted, "My friend Tanvir sent the file today."),
+            vec![("Tamir".to_string(), "Tanvir".to_string())]
         );
         // A different name with another first letter is a change of mind.
         assert!(fixes(pasted, pasted, "My friend Rina sent the file today.").is_empty());
@@ -444,14 +444,14 @@ mod tests {
         // Nothing changed.
         assert!(fixes(pasted, pasted, pasted).is_empty());
         // Text typed after the paste is not a fix.
-        assert!(fixes(pasted, pasted, "send it tomorrow and Dhruba").is_empty());
+        assert!(fixes(pasted, pasted, "send it tomorrow and Anika").is_empty());
     }
 
     #[test]
     fn edits_outside_the_paste_are_ignored() {
-        let before = "Hi Rina, send it to Druba";
-        let pasted = "send it to Druba";
-        assert!(fixes(before, pasted, "Hi Reena, send it to Druba").is_empty());
+        let before = "Hi Rina, send it to Annika";
+        let pasted = "send it to Annika";
+        assert!(fixes(before, pasted, "Hi Reena, send it to Annika").is_empty());
     }
 
     #[test]
@@ -466,12 +466,12 @@ mod tests {
     #[test]
     fn names_on_screen_skip_sentence_starts_and_everyday_words() {
         let texts = vec![
-            "Meeting with Tawhid and Ali about Operavo. Tomorrow we ship.".to_string(),
-            "Ask Tawhid: the GitHub link is ready".to_string(),
+            "Meeting with Tanvir and Ali about Brightline. Tomorrow we ship.".to_string(),
+            "Ask Tanvir: the GitHub link is ready".to_string(),
         ];
         let names = names_in(&texts);
-        assert_eq!(names[0], "Tawhid", "seen twice, so first");
-        assert!(names.contains(&"Operavo".to_string()));
+        assert_eq!(names[0], "Tanvir", "seen twice, so first");
+        assert!(names.contains(&"Brightline".to_string()));
         assert!(names.contains(&"GitHub".to_string()));
         assert!(!names.contains(&"Meeting".to_string()));
         assert!(!names.contains(&"Tomorrow".to_string()));

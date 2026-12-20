@@ -589,25 +589,25 @@ mod tests {
 
     #[test]
     fn heard_as_variants_and_capitals_are_fixed() {
-        let mut dhruba = entry("Dhruba");
-        dhruba.heard_as = "Druba, Drooba".into();
-        let compiled = dictionary(vec![dhruba, entry("GitHub")]);
+        let mut anika = entry("Anika");
+        anika.heard_as = "Annika, Anica".into();
+        let compiled = dictionary(vec![anika, entry("GitHub")]);
         assert_eq!(
-            apply_with(&compiled, "tell druba to open github today", true),
-            "tell Dhruba to open GitHub today"
+            apply_with(&compiled, "tell annika to open github today", true),
+            "tell Anika to open GitHub today"
         );
     }
 
     #[test]
     fn close_misspellings_snap_to_dictionary_words() {
-        let compiled = dictionary(vec![entry("Optify"), entry("Minutecampus")]);
+        let compiled = dictionary(vec![entry("Lumora"), entry("Brightline")]);
         assert_eq!(
-            apply_with(&compiled, "Optifi and minute campus meet", true),
-            "Optify and minute campus meet"
+            apply_with(&compiled, "Lumara and bright line meet", true),
+            "Lumora and bright line meet"
         );
         assert_eq!(
-            apply_with(&compiled, "minutecampos is live.", true),
-            "Minutecampus is live."
+            apply_with(&compiled, "brightlyne is live.", true),
+            "Brightline is live."
         );
         // Short common words stay.
         assert_eq!(apply_with(&compiled, "opt in now", true), "opt in now");
@@ -617,15 +617,12 @@ mod tests {
     fn snippets_expand_whole_dictations_and_sentences() {
         let mut signature = entry("my signature");
         signature.snippet = true;
-        signature.body = "Best,\nDhruba".into();
+        signature.body = "Best,\nAnika".into();
         let compiled = dictionary(vec![signature]);
-        assert_eq!(
-            apply_with(&compiled, "My signature.", true),
-            "Best,\nDhruba"
-        );
+        assert_eq!(apply_with(&compiled, "My signature.", true), "Best,\nAnika");
         assert_eq!(
             apply_with(&compiled, "Thanks for the call. My signature.", true),
-            "Thanks for the call. Best,\nDhruba"
+            "Thanks for the call. Best,\nAnika"
         );
         assert_eq!(
             apply_with(&compiled, "My signature.", false),
@@ -635,8 +632,8 @@ mod tests {
 
     #[test]
     fn hints_combine_settings_and_dictionary() {
-        let compiled = dictionary(vec![entry("Optify"), entry("Dhruba")]);
-        assert_eq!(compiled.hints, "Optify, Dhruba");
+        let compiled = dictionary(vec![entry("Lumora"), entry("Anika")]);
+        assert_eq!(compiled.hints, "Lumora, Anika");
         let mut starred = entry("Later");
         starred.starred = true;
         let compiled = dictionary(vec![entry("First"), starred]);

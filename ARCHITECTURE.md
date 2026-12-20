@@ -26,7 +26,7 @@ recording indicator). Read this before changing behaviour.
 | Dictation pipeline | `recognition` (listener), `dictation` (capture and resampling), `parakeet` (model runtime, language routing, Bangla + English mixing, text pipeline), `transcription*` (catalog, downloads, service), `gguf_session`, `apple_speech`, `moonshine` |
 | Text | `smart_editing`, `polish` (on-device AI polish), `polish_ahead` (polishing while the owner still speaks), `transforms`, `dictionary`, `corrections` (learning from fixes), `dictation_processor` (Modes), `text_replacements`, `spoken_text`, `paste`, `context`, `accessibility` |
 | Indicator | `dictation_indicator` + `dictation_indicator.metal` (Rust and Metal uniform layouts must match), `hands_free_buttons` |
-| Typing suggestions | `typing`, `typing_model`, `typing_overlay` |
+| Typing suggestions | `typing`, `typing_model`, `typing_ai`, `typing_overlay` |
 | Notetaker | `meeting`, `meeting_watcher`, `meeting_detection`, `meeting_offer` (the card that offers to take notes), `meeting_live`, `meeting_echo` (call audio heard by the microphone), `meeting_context`, `meeting_summary`, `calendar`, `speakers` |
 | Voice Commands | `commands`, `command_grammar`, `personal_commands` + `sdk/commands` (TypeScript kit, run with Bun) |
 | History and stats | `history`, `events`, `language_samples`, `application_catalog`, `desktop_activity` |
@@ -45,7 +45,7 @@ recording indicator). Read this before changing behaviour.
   each piece's language with Whisper base, and routes spans to the English or Bangla model.
   Non-English detections count as Bangla when Bangla is the second language. Meetings check
   every chunk's language whatever the dictation routing.
-- Voice Commands, Transforms, Hello Type and Help tune Bangla are opt-in and default off.
+- Voice commands, Transforms, typing suggestions and Help tune Bangla are opt-in and default off.
 - Meeting recordings, speaker voices and calendar data stay on the Mac. Deleting a meeting
   moves it to the Trash.
 

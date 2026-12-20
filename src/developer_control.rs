@@ -16,6 +16,7 @@ pub enum DeveloperHudState {
 pub enum DeveloperPane {
     Home,
     Settings,
+    Advanced,
     General,
     Appearance,
     Sounds,

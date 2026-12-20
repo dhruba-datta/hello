@@ -161,6 +161,8 @@ enum MenuKey {
     HistoryApps,
     MeetingRetention,
     HomeRow(u64),
+    Meeting,
+    Shortcut(HotkeyKind),
 }
 
 fn click_closed_menu(
@@ -636,6 +638,7 @@ enum Pane {
     History,
     Modes,
     Settings,
+    Advanced,
     General,
     Appearance,
     Sounds,
@@ -673,41 +676,58 @@ impl Pane {
         }
     }
 
-    const ALL: [Self; 17] = [
+    const ALL: [Self; 18] = [
         Self::Home,
         Self::Meetings,
         Self::History,
         Self::Profile,
         Self::Dictionary,
         Self::Snippets,
-        Self::Transforms,
         Self::Modes,
-        Self::Commands,
+        Self::Transforms,
         Self::Typing,
+        Self::Commands,
         Self::General,
         Self::Settings,
         Self::Appearance,
         Self::Sounds,
+        Self::Advanced,
         Self::Account,
         Self::HudLab,
         Self::Activity,
     ];
+
+    /// The sidebar page this one belongs to: Snippets is a tab of Dictionary, and Typing
+    /// suggestions a tab of Writing.
+    fn sidebar_page(self) -> Self {
+        match self {
+            Self::Snippets => Self::Dictionary,
+            Self::Typing => Self::Transforms,
+            page => page,
+        }
+    }
 
     /// Settings pages open in the Settings sheet over the last page instead of in the
     /// sidebar.
     fn is_sheet(self) -> bool {
         matches!(
             self,
-            Self::General | Self::Settings | Self::Appearance | Self::Sounds | Self::Account
+            Self::General
+                | Self::Settings
+                | Self::Appearance
+                | Self::Sounds
+                | Self::Advanced
+                | Self::Account
         )
     }
 
     /// The Settings sheet's tabs, in order, with the heading each starts (if any).
-    const SHEET_TABS: [(Self, Option<&'static str>); 5] = [
+    const SHEET_TABS: [(Self, Option<&'static str>); 6] = [
         (Self::General, Some("Settings")),
         (Self::Settings, None),
         (Self::Appearance, None),
         (Self::Sounds, None),
+        (Self::Advanced, None),
         (Self::Account, Some("Account")),
     ];
 
@@ -719,6 +739,7 @@ impl Pane {
                 | Self::Profile
                 | Self::General
                 | Self::Settings
+                | Self::Advanced
                 | Self::Typing
                 | Self::Appearance
                 | Self::Sounds
@@ -739,7 +760,7 @@ impl Pane {
         match self {
             Self::HudLab => "HUD Lab",
             Self::Meetings => "Notetaker",
-            Self::Commands => "Commands",
+            Self::Commands => "Voice commands",
             Self::Dictionary => "Dictionary",
             Self::Snippets => "Snippets",
             Self::Transforms => "Transforms",
@@ -747,7 +768,8 @@ impl Pane {
             Self::History => "History",
             Self::Modes => "Modes",
             Self::Settings => "Dictation",
-            Self::Typing => "Typing",
+            Self::Advanced => "Advanced",
+            Self::Typing => "Typing suggestions",
             Self::General => "General",
             Self::Appearance => "Appearance",
             Self::Sounds => "Sounds",
@@ -757,12 +779,20 @@ impl Pane {
         }
     }
 
-    /// The sidebar heading each pane is listed under. Settings pages live in the sheet.
+    /// The name and icon in the sidebar. Transforms stands for the whole Writing page.
+    fn sidebar_item(self) -> (&'static str, NavigationIcon) {
+        match self {
+            Self::Transforms => ("Writing", NavigationIcon::Writing),
+            page => (page.label(), page.icon()),
+        }
+    }
+
+    /// The sidebar heading each pane is listed under, if any.
     fn group(self) -> &'static str {
         match self {
             Self::Home | Self::Meetings | Self::History | Self::Profile => "Overview",
-            Self::Dictionary | Self::Snippets => "Your words",
-            Self::Transforms | Self::Modes | Self::Commands | Self::Typing => "Tools",
+            Self::Dictionary | Self::Snippets | Self::Modes => "Your words",
+            Self::Transforms | Self::Typing | Self::Commands => "Tools",
             Self::HudLab | Self::Activity => "Developer",
             _ => "",
         }
@@ -771,6 +801,7 @@ impl Pane {
     fn icon(self) -> NavigationIcon {
         match self {
             Self::Settings => NavigationIcon::Settings,
+            Self::Advanced => NavigationIcon::Advanced,
             Self::Typing => NavigationIcon::Typing,
             Self::General => NavigationIcon::General,
             Self::Appearance => NavigationIcon::Appearance,
@@ -793,6 +824,7 @@ impl Pane {
     fn from_developer(pane: DeveloperPane) -> Self {
         match pane {
             DeveloperPane::Settings => Self::Settings,
+            DeveloperPane::Advanced => Self::Advanced,
             DeveloperPane::General => Self::General,
             DeveloperPane::Appearance => Self::Appearance,
             DeveloperPane::Sounds => Self::Sounds,
@@ -815,6 +847,7 @@ impl Pane {
     fn developer(self) -> DeveloperPane {
         match self {
             Self::Settings => DeveloperPane::Settings,
+            Self::Advanced => DeveloperPane::Advanced,
             Self::General => DeveloperPane::General,
             Self::Appearance => DeveloperPane::Appearance,
             Self::Sounds => DeveloperPane::Sounds,
@@ -965,7 +998,6 @@ struct DictionaryEditor {
 enum DictionaryTab {
     #[default]
     All,
-    Mine,
     Learned,
 }
 
@@ -1217,6 +1249,8 @@ pub struct AppWindow {
     menu_bar_icon_toggle: ToggleSpring,
     typing_suggest_toggle: ToggleSpring,
     typing_learn_toggle: ToggleSpring,
+    typing_grammar_toggle: ToggleSpring,
+    typing_finish_toggle: ToggleSpring,
     typing_forget_armed: bool,
     profile_name: ProcessingInput,
     appearance_clock: Instant,
@@ -1352,8 +1386,14 @@ pub struct AppWindow {
     home_copied: Option<u64>,
     /// The Home row whose ⋯ menu is open.
     home_menu: Option<u64>,
-    /// The page shows its chosen item (a dictation, note, mode or command), not its list.
+    /// The page shows its chosen item (a dictation or note), not its list.
     detail_open: bool,
+    /// The same for the Settings sheet (a mode or command).
+    sheet_detail_open: bool,
+    /// The open note's ⋯ menu.
+    meeting_menu_open: bool,
+    /// The shortcut whose ⋯ menu is open.
+    shortcut_menu: Option<HotkeyKind>,
     /// The popup the last mouse press closed, and where that press was. A popup closes
     /// on a press outside it and its own button counts as outside, so without this the
     /// release of that same click would open it again.
@@ -1796,6 +1836,8 @@ impl AppWindow {
             menu_bar_icon_toggle: ToggleSpring::new(settings.show_menu_bar_icon),
             typing_suggest_toggle: ToggleSpring::new(settings.typing.enabled),
             typing_learn_toggle: ToggleSpring::new(settings.typing.learn_from_typing),
+            typing_grammar_toggle: ToggleSpring::new(settings.typing.check_grammar),
+            typing_finish_toggle: ToggleSpring::new(settings.typing.finish_sentence),
             typing_forget_armed: false,
             profile_name,
             appearance_clock: Instant::now(),
@@ -1962,6 +2004,10 @@ impl AppWindow {
             home_copied: None,
             home_menu: None,
             detail_open: preview_mode && std::env::var_os("HELLO_PREVIEW_DETAIL").is_some(),
+            sheet_detail_open: preview_mode && std::env::var_os("HELLO_PREVIEW_DETAIL").is_some(),
+            meeting_menu_open: preview_mode && std::env::var_os("HELLO_PREVIEW_MENU").is_some(),
+            shortcut_menu: (preview_mode && std::env::var_os("HELLO_PREVIEW_MENU").is_some())
+                .then_some(HotkeyKind::PasteLast),
             menu_dismissed_by: None,
             home_search_open: false,
             home_search: {
@@ -2106,9 +2152,13 @@ impl AppWindow {
     }
 
     fn select_pane(&mut self, pane: Pane, cx: &mut Context<Self>) {
+        let reopened = self.pane != pane;
         self.pane = pane;
         if pane.is_sheet() {
             self.sheet_tab = pane;
+            if reopened {
+                self.sheet_detail_open = false;
+            }
         } else {
             if self.main_pane != pane {
                 self.detail_open = false;
@@ -2118,6 +2168,9 @@ impl AppWindow {
         self.mode_context_menu = None;
         self.history_retention_open = false;
         self.history_app_menu_open = false;
+        self.history_clear_armed = false;
+        self.meeting_menu_open = false;
+        self.shortcut_menu = None;
         self.pending_microphone_policy = None;
         match pane {
             Pane::HudLab => self.apply_hud_lab(),
@@ -2145,7 +2198,7 @@ impl AppWindow {
                 self.shortcut_clashes_for = None;
             }
             Pane::Appearance => self.appearance_clock = Instant::now(),
-            Pane::General | Pane::Sounds | Pane::Account => {}
+            Pane::General | Pane::Sounds | Pane::Advanced | Pane::Account => {}
             Pane::Profile => self.reload_history(cx),
             Pane::Home => {
                 self.reload_home();
@@ -3181,14 +3234,15 @@ impl AppWindow {
     }
 
     fn render_history(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        if self.shows_detail() {
+        if self.shows_detail(Pane::History) {
             let detail = self.render_history_detail(cx);
             return self.detail_page("History", None, detail, cx);
         }
         let retention = self.settings.history_retention;
         let search = div().w(px(130.0)).child(self.history_search.entity.clone());
-        let retention_control = glyph_button(Glyph::Clock, format!("Keep {}", retention.label()))
-            .id("history-retention")
+        let clear_armed = self.history_clear_armed;
+        let more = more_button(self.history_retention_open)
+            .id("history-more")
             .on_click(cx.listener(|this, event, _, cx| {
                 if !this.click_closed_menu(MenuKey::HistoryRetention, event) {
                     this.history_retention_open = !this.history_retention_open;
@@ -3196,28 +3250,26 @@ impl AppWindow {
                 this.history_app_menu_open = false;
                 cx.notify();
             }));
-        let retention_control = div().relative().child(retention_control).when(
-            self.history_retention_open,
-            |control| {
+        let more = div()
+            .relative()
+            .child(more)
+            .when(self.history_retention_open, |control| {
                 control.child(deferred(
-                    div()
-                        .id("history-retention-menu")
-                        .absolute()
-                        .top(px(36.0))
+                    more_menu(190.0)
                         .right_0()
-                        .w(px(160.0))
-                        .p_1()
-                        .rounded(px(12.0))
-                        .border_1()
-                        .border_color(rgba(0xffffff1f))
-                        .bg(rgb(POPOVER))
-                        .shadow_lg()
-                        .occlude()
+                        .id("history-more-menu")
                         .on_mouse_down_out(cx.listener(|this, event, _, cx| {
                             this.note_menu_dismissed(MenuKey::HistoryRetention, event);
                             this.history_retention_open = false;
+                            this.history_clear_armed = false;
                             cx.notify();
                         }))
+                        .child(
+                            div()
+                                .px(px(8.0))
+                                .py(px(5.0))
+                                .child(small_caps("Keep dictations".into())),
+                        )
                         .children(HistoryRetention::ALL.into_iter().enumerate().map(
                             |(index, choice)| {
                                 compact_button(choice.label())
@@ -3229,31 +3281,37 @@ impl AppWindow {
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         cx.stop_propagation();
                                         this.history_retention_open = false;
+                                        this.history_clear_armed = false;
                                         this.set_history_retention(choice, cx);
                                         cx.notify();
                                     }))
                             },
-                        )),
+                        ))
+                        .child(menu_line())
+                        .child(
+                            menu_item(
+                                Glyph::Trash,
+                                if clear_armed {
+                                    "Delete everything?"
+                                } else {
+                                    "Clear history"
+                                },
+                                true,
+                            )
+                            .id("history-clear")
+                            .cursor_pointer()
+                            .when(clear_armed, |item| item.bg(rgb(DANGER_SURFACE)))
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    // The first click asks, the second clears.
+                                    this.history_retention_open = !clear_armed;
+                                    this.clear_history(cx);
+                                },
+                            )),
+                        ),
                 ))
-            },
-        );
-        let clear = glyph_button(
-            Glyph::Trash,
-            if self.history_clear_armed {
-                "Clear all?"
-            } else {
-                "Clear"
-            },
-        )
-        .id("history-clear")
-        .when(self.history_clear_armed, |button| {
-            button
-                .border_color(rgb(DANGER_BORDER))
-                .bg(rgb(DANGER_SURFACE))
-                .text_color(rgb(NEGATIVE))
-        })
-        .on_click(cx.listener(|this, _, _, cx| this.clear_history(cx)))
-        .into_any_element();
+            });
         let app_label = match &self.history_app_filter {
             Some(name) if name.chars().count() > 12 => {
                 format!("{}\u{2026}", name.chars().take(11).collect::<String>())
@@ -3330,8 +3388,7 @@ impl AppWindow {
             .gap_2()
             .child(search)
             .child(app_control)
-            .child(retention_control)
-            .child(clear)
+            .child(more)
             .into_any_element();
         // Row: padding, time, text, app, arrow, and the gaps between them.
         let text_width =
@@ -3448,11 +3505,7 @@ impl AppWindow {
             .size_full()
             .flex()
             .flex_col()
-            .child(pane_header_with_subtitle(
-                "History",
-                "Everything you dictated, kept privately on this Mac.",
-                Some(header_action),
-            ))
+            .child(pane_header_with_action("History", Some(header_action)))
             .child(page_list(
                 "history-list",
                 div()
@@ -3745,14 +3798,15 @@ impl AppWindow {
             .into_iter()
             .enumerate()
         {
-            // Settings pages open in the Settings sheet.
-            if pane.is_sheet() {
+            // Settings pages open in the Settings sheet, and some pages belong to another.
+            if pane.is_sheet() || pane.sidebar_page() != pane {
                 continue;
             }
-            let selected = self.main_pane == pane;
-            let item = navigation_item(pane.icon(), selected)
+            let selected = self.main_pane.sidebar_page() == pane;
+            let (label, icon) = pane.sidebar_item();
+            let item = navigation_item(icon, selected)
                 .id(("app-nav", index))
-                .child(pane.label())
+                .child(label)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.detail_open = false;
                     this.select_pane(pane, cx);
@@ -3889,7 +3943,7 @@ impl AppWindow {
                             .children(items)
                     })),
             )
-            // The version lives in Settings → Account; the sidebar only flags an update.
+            // The version lives in Settings → General; the sidebar only flags an update.
             .children(
                 sidebar_update_button(self.update_status, self.preview)
                     .map(|button| button.mb_2().justify_center()),
@@ -4060,12 +4114,15 @@ impl AppWindow {
                     navigation_item(tab.icon(), self.pane == tab)
                         .id(("settings-tab", index))
                         .child(tab.label())
-                        .on_click(cx.listener(move |this, _, _, cx| this.select_pane(tab, cx)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.sheet_detail_open = false;
+                            this.select_pane(tab, cx);
+                        }))
                         .into_any_element(),
                 );
             }
         }
-        let width = (f32::from(viewport.width) - 80.0).clamp(560.0, 900.0);
+        let width = settings_sheet_width(viewport);
         let height = (f32::from(viewport.height) - 88.0).clamp(420.0, 680.0);
         div()
             .id("settings-sheet-backdrop")
@@ -4095,7 +4152,7 @@ impl AppWindow {
                     .on_click(|_, _, cx| cx.stop_propagation())
                     .child(
                         div()
-                            .w(px(208.0))
+                            .w(px(SETTINGS_TABS_WIDTH))
                             .h_full()
                             .flex_none()
                             .px(px(10.0))
@@ -4379,29 +4436,70 @@ impl AppWindow {
         cx.notify();
     }
 
-    /// Whether the page shows its chosen item instead of its list.
-    fn shows_detail(&self) -> bool {
-        self.detail_open
-            && match self.main_pane {
-                Pane::History => self.chosen_history().is_some(),
-                Pane::Meetings => self
-                    .selected_meeting
-                    .as_ref()
-                    .is_some_and(|id| self.meetings.iter().any(|meeting| &meeting.id == id)),
-                Pane::Modes => true,
-                Pane::Commands => self
-                    .selected_command
-                    .as_ref()
-                    .is_some_and(|id| self.commands.iter().any(|command| &command.id == id)),
-                _ => false,
-            }
+    /// Whether `pane` shows its chosen item instead of its list.
+    fn shows_detail(&self, pane: Pane) -> bool {
+        let open = if pane.is_sheet() {
+            self.sheet_detail_open
+        } else {
+            self.detail_open
+        };
+        open && match pane {
+            Pane::History => self.chosen_history().is_some(),
+            Pane::Meetings => self
+                .selected_meeting
+                .as_ref()
+                .is_some_and(|id| self.meetings.iter().any(|meeting| &meeting.id == id)),
+            Pane::Modes => true,
+            Pane::Commands => self
+                .selected_command
+                .as_ref()
+                .is_some_and(|id| self.commands.iter().any(|command| &command.id == id)),
+            _ => false,
+        }
     }
 
     fn close_detail(&mut self, cx: &mut Context<Self>) {
-        self.detail_open = false;
+        if self.pane.is_sheet() {
+            self.sheet_detail_open = false;
+        } else {
+            self.detail_open = false;
+        }
         self.meeting_delete_armed = None;
+        self.meeting_menu_open = false;
         self.mode_delete_armed = false;
         cx.notify();
+    }
+
+    /// The line at the top of a page that was opened from another: a way back, and maybe an
+    /// action.
+    fn back_row(
+        &self,
+        back: &'static str,
+        action: Option<AnyElement>,
+        cx: &mut Context<Self>,
+        go_back: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
+        div()
+            .h(px(64.0))
+            .flex_none()
+            .px_8()
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(PANE_CONTENT_WIDTH))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        glyph_button(Glyph::Back, back)
+                            .id("page-back")
+                            .on_click(cx.listener(move |this, _, _, cx| go_back(this, cx))),
+                    )
+                    .children(action),
+            )
+            .into_any_element()
     }
 
     /// One item on a page of its own: a way back to the list, then the item.
@@ -4416,28 +4514,7 @@ impl AppWindow {
             .size_full()
             .flex()
             .flex_col()
-            .child(
-                div()
-                    .h(px(64.0))
-                    .flex_none()
-                    .px_8()
-                    .flex()
-                    .justify_center()
-                    .child(
-                        div()
-                            .w_full()
-                            .max_w(px(PANE_CONTENT_WIDTH))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                glyph_button(Glyph::Back, back)
-                                    .id("detail-back")
-                                    .on_click(cx.listener(|this, _, _, cx| this.close_detail(cx))),
-                            )
-                            .children(action),
-                    ),
-            )
+            .child(self.back_row(back, action, cx, Self::close_detail))
             .child(
                 pane_body()
                     .px_8()
@@ -5317,7 +5394,7 @@ impl AppWindow {
             .into_any_element()
     }
 
-    /// Account, in the Settings sheet: the name Hello greets you with and the version.
+    /// Account, in the Settings sheet: the name Hello greets you with.
     fn render_account(&mut self) -> AnyElement {
         let name = profile_display_name(&self.settings);
         settings_pane_titled(
@@ -5369,19 +5446,6 @@ impl AppWindow {
                         .border_b_0(),
                     ),
                 )
-                .child(settings_section_label("ABOUT HELLO"))
-                .child(
-                    settings_panel().child(
-                        settings_row(
-                            "Version",
-                            format!("Hello {APP_VERSION}. Checks for updates once a day"),
-                            div()
-                                .flex_none()
-                                .children(about_update_button(self.update_status, self.preview)),
-                        )
-                        .border_b_0(),
-                    ),
-                ),
         )
     }
 
@@ -5527,12 +5591,7 @@ impl AppWindow {
                 .items_center()
                 .gap_2()
                 .child(hotkey_keycaps(binding_keycaps, 1.0))
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(rgb(TEXT_SOFT))
-                        .child("Change shortcut"),
-                )
+                .child(glyph(Glyph::Pencil, 13.0, MUTED))
                 .into_any_element(),
         };
         div()
@@ -5543,7 +5602,6 @@ impl AppWindow {
             })
             .track_focus(&self.hotkey_focus)
             .w(px(control_width))
-            .min_w(px(HOTKEY_MIN_WIDTH))
             .h(px(32.0))
             .px(px(4.0))
             .flex()
@@ -5562,7 +5620,10 @@ impl AppWindow {
                 control_intensity * (0.55 + pulse * 0.15),
             ))
             .when(!capture_active, |control| {
-                control.hover(|control| control.bg(tone(SURFACE_HOVER)))
+                control
+                    .cursor_pointer()
+                    .tooltip(hint("Change shortcut"))
+                    .hover(|control| control.bg(tone(SURFACE_HOVER)))
             })
             .child(content)
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -5684,29 +5745,67 @@ impl AppWindow {
             .into_any_element()
     }
 
-    /// The Test button beside a shortcut.
-    fn shortcut_test_button(&self, kind: HotkeyKind, cx: &mut Context<Self>) -> AnyElement {
-        let testing = matches!(self.shortcut_test_running, Some((active, _)) if active == kind);
-        canvas_button()
-            .id(match kind {
-                HotkeyKind::Dictation => "test-dictation-hotkey",
-                HotkeyKind::PasteLast => "test-paste-last-hotkey",
-                HotkeyKind::MeetingNotes => "test-meeting-hotkey",
-            })
-            .h(px(32.0))
-            .px_2p5()
-            .flex()
-            .items_center()
-            .text_size(px(11.0))
-            .text_color(rgb(MUTED))
-            .child(if testing {
-                icon_label(Glyph::Mic, MUTED, "Listening\u{2026}")
-            } else {
-                icon_label(Glyph::Keyboard, MUTED, "Test")
-            })
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.start_shortcut_test(kind, cx);
-            }))
+    /// The ⋯ menu beside a shortcut: test it, and turn it off where Hello works without it.
+    fn shortcut_more(&self, kind: HotkeyKind, cx: &mut Context<Self>) -> AnyElement {
+        let open = self.shortcut_menu == Some(kind);
+        let index = hotkey_kind_index(kind);
+        let menu = open.then(|| {
+            deferred(
+                more_menu(150.0)
+                    .right_0()
+                    .id(("shortcut-menu", index))
+                    .on_mouse_down_out(cx.listener(move |this, event, _, cx| {
+                        this.note_menu_dismissed(MenuKey::Shortcut(kind), event);
+                        this.shortcut_menu = None;
+                        cx.notify();
+                    }))
+                    .child(
+                        menu_item(Glyph::Keyboard, "Test shortcut", false)
+                            .id(("test-shortcut", index))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.shortcut_menu = None;
+                                this.start_shortcut_test(kind, cx);
+                            })),
+                    )
+                    .when(kind != HotkeyKind::Dictation, |menu| {
+                        menu.child(
+                            menu_item(Glyph::Power, "Turn off", false)
+                                .id(("turn-off-shortcut", index))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.shortcut_menu = None;
+                                    this.update_settings(cx, |settings| match kind {
+                                        HotkeyKind::Dictation => {}
+                                        HotkeyKind::PasteLast => settings.paste_last_hotkey = None,
+                                        HotkeyKind::MeetingNotes => {
+                                            settings.meeting_notes_hotkey = None
+                                        }
+                                    });
+                                    cx.notify();
+                                })),
+                        )
+                    }),
+            )
+            .with_priority(1)
+        });
+        div()
+            .relative()
+            .flex_none()
+            .child(
+                more_button(open)
+                    .id(("shortcut-more", index))
+                    .on_click(cx.listener(move |this, event, _, cx| {
+                        cx.stop_propagation();
+                        this.shortcut_menu = (this.shortcut_menu != Some(kind)
+                            && !this.click_closed_menu(MenuKey::Shortcut(kind), event))
+                        .then_some(kind);
+                        cx.notify();
+                    })),
+            )
+            .children(menu)
             .into_any_element()
     }
 
@@ -6280,7 +6379,6 @@ impl AppWindow {
                 cx.notify();
             }));
         let double_tap_position = self.double_tap_toggle.render_position(window);
-        let release_microphone_position = self.release_microphone_toggle.render_position(window);
         self.double_tap_only_visibility.set_enabled(
             self.settings.double_tap_lock && self.settings.dictation_hotkey.key.is_some(),
         );
@@ -6317,6 +6415,153 @@ impl AppWindow {
                         }))
                 },
             ));
+        settings_pane_titled(
+            "Dictation",
+            "settings-scroll",
+            div()
+                                    .children(permission_warnings)
+                                    .child(settings_section_label("SPEECH"))
+                                    .child(
+                                        settings_panel()
+                                    .child(settings_row(
+                                        "Speech model",
+                                        "Your main language and its model",
+                                        transcription_control,
+                                    ))
+                                    .child(settings_row(
+                                        "Microphone",
+                                        "Input device for dictation and commands",
+                                        div()
+                                            .relative()
+                                            .flex_none()
+                                            .child(
+                                                disclosure_button(microphone_label)
+                                                    .id("microphone-setting")
+                                                    .on_click(cx.listener(|this, event, _, cx| {
+                                                        if !this.click_closed_menu(MenuKey::Microphone, event) {
+                                                            this.toggle_microphone_picker(cx)
+                                                        }
+                                                    })),
+                                            )
+                                            .children(microphone_picker.map(deferred)),
+                                    ))
+                                    .when(
+                                        transcription_model.supports_recognition_hints,
+                                        |settings| {
+                                            settings.child(settings_row(
+                                                "Recognition hints",
+                                                "Names and terms the speech model should expect",
+                                                div()
+                                                    .w(px(320.0))
+                                                    .flex_none()
+                                                    .child(
+                                                        self.transcription_hints.entity.clone(),
+                                                    ),
+                                            ))
+                                        },
+                                    )
+                            )
+                            .child(settings_section_label("LANGUAGES"))
+                            .child(languages)
+                            .child(settings_section_label("SHORTCUTS"))
+                            .child(
+                                settings_panel()
+                                    .child(
+                                        settings_row(
+                                            "Dictation shortcut",
+                                            self.shortcut_description(HotkeyKind::Dictation, "Hold to dictate, release to transcribe"),
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .child(hotkey_control)
+                                                .child(self.shortcut_more(HotkeyKind::Dictation, cx)),
+                                        )
+                                        .id("dictation-hotkey-setting"),
+                                    )
+                                    .child(
+                                        settings_row(
+                                            "Hands-free",
+                                            "Press the shortcut twice to keep listening without holding it",
+                                            toggle(double_tap_position),
+                                        )
+                                        .id("double-tap-setting")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            let enabled = !this.settings.double_tap_lock;
+                                            this.set_double_tap_lock(enabled, cx);
+                                        })),
+                                    )
+                                    .child(
+                                        div()
+                                            .h(px(72.0 * double_tap_only_visibility))
+                                            .overflow_hidden()
+                                            .opacity(double_tap_only_visibility)
+                                            .child(
+                                                settings_row(
+                                                    "Hands-free only",
+                                                    "Holding the shortcut does nothing. Press it twice to start",
+                                                    toggle(if self.settings.double_tap_only { 1.0 } else { 0.0 }),
+                                                )
+                                                .id("double-tap-only-setting")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    let enabled = !this.settings.double_tap_only;
+                                                    this.set_double_tap_only(enabled, cx);
+                                                })),
+                                            ),
+                                    )
+                                    .child(
+                                        settings_row(
+                                            "Paste last dictation",
+                                            self.shortcut_description(HotkeyKind::PasteLast, "Paste your newest dictation again"),
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .child(paste_last_control)
+                                                .when(self.settings.paste_last_hotkey.is_some(), |row| {
+                                                    row.child(self.shortcut_more(HotkeyKind::PasteLast, cx))
+                                                }),
+                                        )
+                                        .id("paste-last-hotkey-setting"),
+                                    )
+                                    .child(
+                                        settings_row(
+                                            "Take notes",
+                                            self.shortcut_description(HotkeyKind::MeetingNotes, "Start meeting notes, or stop them"),
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .child(meeting_hotkey_control)
+                                                .when(self.settings.meeting_notes_hotkey.is_some(), |row| {
+                                                    row.child(self.shortcut_more(HotkeyKind::MeetingNotes, cx))
+                                                }),
+                                        )
+                                        .border_b_0()
+                                        .id("meeting-hotkey-setting"),
+                                    )
+                            )
+                            .child(settings_section_label("OTHER SOUND"))
+                            .child(
+                                settings_panel()
+                                    .child(
+                                        settings_row(
+                                            "While dictating",
+                                            "Mute or pause other audio during dictation",
+                                            audio_behavior,
+                                        )
+                                        .border_b_0()
+                                        .id("recording-audio-setting"),
+                                    )
+                            )
+                            .child(settings_section_label("AI POLISH"))
+                            .child(polish),
+        )
+    }
+
+    /// Settings most people never change: smart editing, learning and the microphone.
+    fn render_advanced(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let release_microphone_position = self.release_microphone_toggle.render_position(window);
         let smart_editing_positions: Vec<f32> = self
             .smart_editing_toggles
             .iter_mut()
@@ -6425,9 +6670,9 @@ impl AppWindow {
                     div().flex_1().min_w_0().child(settings_copy(
                         "Release the microphone when idle?",
                         if self.settings.commands_enabled {
-                            "Opens the microphone on shortcut press without pre-roll and turns Commands off."
+                            "Hello opens the microphone when you press the shortcut, so it can miss your first sound. This also turns voice commands off."
                         } else {
-                            "Opens the microphone on shortcut press without pre-roll. Commands remain off."
+                            "Hello opens the microphone when you press the shortcut, so it can miss your first sound. Voice commands stay off."
                         },
                     )),
                 )
@@ -6462,182 +6707,9 @@ impl AppWindow {
                 )
         });
         settings_pane_titled(
-            "Dictation",
-            "settings-scroll",
+            "Advanced",
+            "advanced-scroll",
             div()
-                                    .children(permission_warnings)
-                                    .child(settings_section_label("SPEECH"))
-                                    .child(
-                                        settings_panel()
-                                    .child(settings_row(
-                                        "Local transcription",
-                                        "Language and on-device speech model",
-                                        transcription_control,
-                                    ))
-                                    .child(settings_row(
-                                        "Microphone",
-                                        "Input device for dictation and commands",
-                                        div()
-                                            .relative()
-                                            .flex_none()
-                                            .child(
-                                                disclosure_button(microphone_label)
-                                                    .id("microphone-setting")
-                                                    .on_click(cx.listener(|this, event, _, cx| {
-                                                        if !this.click_closed_menu(MenuKey::Microphone, event) {
-                                                            this.toggle_microphone_picker(cx)
-                                                        }
-                                                    })),
-                                            )
-                                            .children(microphone_picker.map(deferred)),
-                                    ))
-                                    .when(
-                                        transcription_model.supports_recognition_hints,
-                                        |settings| {
-                                            settings.child(settings_row(
-                                                "Recognition hints",
-                                                "Names and terms to prime the speech model",
-                                                div()
-                                                    .w(px(320.0))
-                                                    .flex_none()
-                                                    .child(
-                                                        self.transcription_hints.entity.clone(),
-                                                    ),
-                                            ))
-                                        },
-                                    )
-                            )
-                            .child(settings_section_label("LANGUAGES"))
-                            .child(languages)
-                            .child(settings_section_label("SHORTCUTS"))
-                            .child(
-                                settings_panel()
-                                    .child(
-                                        settings_row(
-                                            "Dictation shortcut",
-                                            self.shortcut_description(HotkeyKind::Dictation, "Hold to dictate, release to transcribe"),
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap_2()
-                                                .child(hotkey_control)
-                                                .child(self.shortcut_test_button(HotkeyKind::Dictation, cx)),
-                                        )
-                                        .id("dictation-hotkey-setting"),
-                                    )
-                                    .child(
-                                        settings_row(
-                                            "Double-tap to lock",
-                                            "Double-tap the shortcut for hands-free dictation",
-                                            toggle(double_tap_position),
-                                        )
-                                        .id("double-tap-setting")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            let enabled = !this.settings.double_tap_lock;
-                                            this.set_double_tap_lock(enabled, cx);
-                                        })),
-                                    )
-                                    .child(
-                                        div()
-                                            .h(px(72.0 * double_tap_only_visibility))
-                                            .overflow_hidden()
-                                            .opacity(double_tap_only_visibility)
-                                            .child(
-                                                settings_row(
-                                                    "Double-tap only",
-                                                    "Wait for two complete shortcut taps before recording",
-                                                    toggle(if self.settings.double_tap_only { 1.0 } else { 0.0 }),
-                                                )
-                                                .id("double-tap-only-setting")
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    let enabled = !this.settings.double_tap_only;
-                                                    this.set_double_tap_only(enabled, cx);
-                                                })),
-                                            ),
-                                    )
-                                    .child(
-                                        settings_row(
-                                            "Paste last dictation",
-                                            self.shortcut_description(HotkeyKind::PasteLast, "Re-paste the most recent dictation"),
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap_2()
-                                                .child(paste_last_control)
-                                                .when(self.settings.paste_last_hotkey.is_some(), |row| {
-                                                    row.child(self.shortcut_test_button(HotkeyKind::PasteLast, cx))
-                                                })
-                                                .when(self.settings.paste_last_hotkey.is_some(), |row| {
-                                                    row.child(
-                                                        canvas_button()
-                                                            .id("disable-paste-last-hotkey")
-                                                            .h(px(32.0))
-                                                            .px_2p5()
-                                                            .text_size(px(11.0))
-                                                            .text_color(rgb(MUTED))
-                                                            .child(icon_label(Glyph::Close, MUTED, "Clear"))
-                                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                                this.update_settings(cx, |settings| settings.paste_last_hotkey = None);
-                                                            })),
-                                                    )
-                                                }),
-                                        )
-                                        .id("paste-last-hotkey-setting"),
-                                    )
-                                    .child(
-                                        settings_row(
-                                            "Meeting notes",
-                                            self.shortcut_description(HotkeyKind::MeetingNotes, "Start taking notes, or stop and save them"),
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap_2()
-                                                .child(meeting_hotkey_control)
-                                                .when(self.settings.meeting_notes_hotkey.is_some(), |row| {
-                                                    row.child(self.shortcut_test_button(HotkeyKind::MeetingNotes, cx))
-                                                })
-                                                .when(self.settings.meeting_notes_hotkey.is_some(), |row| {
-                                                    row.child(
-                                                        canvas_button()
-                                                            .id("disable-meeting-hotkey")
-                                                            .h(px(32.0))
-                                                            .px_2p5()
-                                                            .text_size(px(11.0))
-                                                            .text_color(rgb(MUTED))
-                                                            .child(icon_label(Glyph::Close, MUTED, "Clear"))
-                                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                                this.update_settings(cx, |settings| settings.meeting_notes_hotkey = None);
-                                                            })),
-                                                    )
-                                                }),
-                                        )
-                                        .border_b_0()
-                                        .id("meeting-hotkey-setting"),
-                                    )
-                            )
-                            .child(settings_section_label("BEHAVIOR"))
-                            .child(
-                                settings_panel()
-                                    .child(
-                                        settings_row(
-                                            "While dictating",
-                                            "Mute or pause other audio during dictation",
-                                            audio_behavior,
-                                        )
-                                        .id("recording-audio-setting"),
-                                    )
-                                    .child(settings_row(
-                                        "Microphone mode",
-                                        if self.settings.release_microphone_while_idle {
-                                            "Opens only while holding the shortcut. Disables pre-roll and commands."
-                                        } else {
-                                            "Keeps the microphone open for instant start and pre-roll."
-                                        },
-                                        microphone_mode,
-                                    )
-                                    .border_b_0())
-                                    .children(microphone_confirmation)
-                            )
                             .child(settings_section_label("SMART EDITING"))
                             .child(
                                 settings_panel()
@@ -6675,8 +6747,21 @@ impl AppWindow {
                                         })),
                                     ),
                             )
-                            .child(settings_section_label("AI POLISH"))
-                            .child(polish),
+                            .child(settings_section_label("MICROPHONE"))
+                            .child(
+                                settings_panel()
+                                    .child(settings_row(
+                                        "Microphone mode",
+                                        if self.settings.release_microphone_while_idle {
+                                            "The microphone opens when you press the shortcut. The first sound may be missed, and voice commands stay off."
+                                        } else {
+                                            "The microphone stays open, so dictation starts at once."
+                                        },
+                                        microphone_mode,
+                                    )
+                                    .border_b_0())
+                                    .children(microphone_confirmation)
+                            ),
         )
     }
 
@@ -7004,7 +7089,7 @@ impl AppWindow {
             ));
         }
         if status.input_monitoring != PermissionState::Ready {
-            let input_monitoring = glyph_button(Glyph::Shield, "Grant Access")
+            let input_monitoring = glyph_button(Glyph::Shield, "Allow")
                 .id("setup-input-monitoring")
                 .bg(tone(CANVAS))
                 .on_click(cx.listener(|_this, _, _, cx| {
@@ -7019,7 +7104,7 @@ impl AppWindow {
             ));
         }
         if status.accessibility != PermissionState::Ready {
-            let accessibility = glyph_button(Glyph::Shield, "Grant Access")
+            let accessibility = glyph_button(Glyph::Shield, "Allow")
                 .id("setup-accessibility")
                 .bg(tone(CANVAS))
                 .on_click(cx.listener(|_this, _, _, cx| {
@@ -7104,7 +7189,7 @@ impl AppWindow {
                                 div()
                                     .text_size(px(12.0))
                                     .text_color(rgb(MUTED))
-                                    .child("Grant permissions and choose a local model to start dictating."),
+                                    .child("Allow the permissions and choose a speech model to start dictating."),
                             ),
                     )
                     .when(!permission_rows.is_empty(), |setup| {
@@ -7129,7 +7214,7 @@ impl AppWindow {
                                         if let Some((title, _)) = model_notice {
                                             title
                                         } else {
-                                            "Local dictation model"
+                                            "Speech model"
                                         },
                                         if let Some((_, description)) = model_notice {
                                             description
@@ -7617,7 +7702,7 @@ impl AppWindow {
         settings_panel()
             .child(
                 settings_row(
-                    "Polish with on-device AI",
+                    "Use AI polish",
                     "Removes filler words and false starts, keeps your corrections and fixes punctuation. Runs on your Mac.",
                     toggle(enabled_position),
                 )
@@ -8051,7 +8136,7 @@ impl AppWindow {
     }
 
     fn render_modes(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        if self.shows_detail() {
+        if self.shows_detail(Pane::Modes) {
             let detail = self.render_mode_detail(cx);
             return self.detail_page("Modes", None, detail, cx);
         }
@@ -8116,18 +8201,24 @@ impl AppWindow {
             .size_full()
             .flex()
             .flex_col()
-            .child(pane_header_with_subtitle(
-                "Modes",
-                "Shape how your words are written, app by app.",
-                Some(add.into_any_element()),
-            ))
+            .child(pane_header("Modes"))
             .child(page_list(
                 "modes-list",
                 div()
                     .w_full()
                     .child(small_caps_label("Default".into()))
                     .child(plain_list().child(default_mode))
-                    .child(small_caps_label("Your modes".into()))
+                    .child(
+                        div()
+                            .pt(px(18.0))
+                            .pb(px(8.0))
+                            .px(px(2.0))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(small_caps("Your modes".into()))
+                            .child(add),
+                    )
                     .child(if custom_modes.is_empty() {
                         empty_card("Add a mode to write differently in specific apps or websites.")
                             .mt_0()
@@ -8533,8 +8624,8 @@ impl AppWindow {
                     panel_title(
                         Glyph::Sparkles,
                         TINT_ORANGE,
-                        "Transformations",
-                        "Run your own text transformations, in order.",
+                        "Text rules",
+                        "Your own rules for the text, run in this order.",
                     ),
                     add,
                 )
@@ -8555,7 +8646,7 @@ impl AppWindow {
                                 .py_3()
                                 .text_size(px(10.0))
                                 .text_color(rgb(MUTED))
-                                .child("Every registered transformation is already included."),
+                                .child("Every text rule is already added."),
                         )
                     })
                     .children(available_rows)
@@ -9515,7 +9606,7 @@ impl AppWindow {
             Some(MeetingStatus::Transcribing) => busy_chip("Saving notes…"),
             Some(MeetingStatus::Starting) => busy_chip("Starting…"),
             Some(MeetingStatus::Recording) => {
-                header_button(icon_label(Glyph::Stop, NEGATIVE, "Stop & save"))
+                header_button(icon_label(Glyph::Stop, NEGATIVE, "Stop notes"))
                     .id("stop-meeting")
                     .border_color(rgb(DANGER_BORDER))
                     .bg(rgb(DANGER_SURFACE))
@@ -9540,7 +9631,7 @@ impl AppWindow {
                 .on_click(cx.listener(|this, _, _, cx| this.start_meeting_notes(cx)))
                 .into_any_element(),
         };
-        if self.shows_detail() {
+        if self.shows_detail(Pane::Meetings) {
             let detail = self.render_meeting_detail(cx);
             return self.detail_page("Notetaker", Some(action), detail, cx);
         }
@@ -10101,12 +10192,6 @@ impl AppWindow {
         let finalizing = meeting.status == MeetingStatus::Transcribing
             || (meeting.status == MeetingStatus::Recording && self.meeting_stop_pending);
         let reveal_id = id.clone();
-        let reveal = glyph_button(Glyph::Folder, "Files")
-            .id("reveal-meeting-files")
-            .on_click(cx.listener(move |_, _, _, _| match meeting::root() {
-                Ok(root) => open_path(&root.join(&reveal_id)),
-                Err(error) => tracing::error!(%error, "could not locate meeting files"),
-            }));
         let copy_id = id.clone();
         let copy = glyph_button(
             if self.meeting_copied {
@@ -10139,18 +10224,6 @@ impl AppWindow {
             .as_ref()
             .filter(|(exported, _)| *exported == id)
             .map(|(_, result)| result.is_ok());
-        let export = glyph_button(
-            Glyph::Download,
-            match exported {
-                Some(true) => "Saved to Downloads",
-                Some(false) => "Export failed",
-                None => "Export",
-            },
-        )
-        .id("export-meeting")
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.export_meeting(export_id.clone(), cx);
-        }));
         let ask_ready = meeting.status == MeetingStatus::Complete
             && matches!(&self.meeting_transcript, MeetingTranscript::Loaded(lines) if !lines.is_empty());
         let asking = self.meeting_ask_job.is_some();
@@ -10209,16 +10282,84 @@ impl AppWindow {
                     .into_any_element(),
             )
         } else {
-            Some(
-                glyph_button(Glyph::Trash, "Delete")
-                    .id("delete-meeting")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.meeting_delete_armed = Some(arm_id.clone());
+            None
+        };
+        let can_delete = !meeting.status.is_active();
+        let menu_open = self.meeting_menu_open;
+        let menu = menu_open.then(|| {
+            deferred(
+                more_menu(190.0)
+                    .left_0()
+                    .id("meeting-menu")
+                    .on_mouse_down_out(cx.listener(|this, event, _, cx| {
+                        this.note_menu_dismissed(MenuKey::Meeting, event);
+                        this.meeting_menu_open = false;
                         cx.notify();
                     }))
-                    .into_any_element(),
+                    .child(
+                        menu_item(Glyph::Download, "Export to Downloads", false)
+                            .id("export-meeting")
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.meeting_menu_open = false;
+                                this.export_meeting(export_id.clone(), cx);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        menu_item(Glyph::Folder, "Show files", false)
+                            .id("reveal-meeting-files")
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.meeting_menu_open = false;
+                                match meeting::root() {
+                                    Ok(root) => open_path(&root.join(&reveal_id)),
+                                    Err(error) => {
+                                        tracing::error!(%error, "could not locate meeting files")
+                                    }
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .when(can_delete, |menu| {
+                        menu.child(menu_line()).child(
+                            menu_item(Glyph::Trash, "Delete", true)
+                                .id("delete-meeting")
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.meeting_menu_open = false;
+                                    this.meeting_delete_armed = Some(arm_id.clone());
+                                    cx.notify();
+                                })),
+                        )
+                    }),
             )
-        };
+            .with_priority(1)
+        });
+        let more = div()
+            .relative()
+            .flex_none()
+            .child(
+                more_button(menu_open)
+                    .id("meeting-more")
+                    .on_click(cx.listener(|this, event, _, cx| {
+                        if !this.click_closed_menu(MenuKey::Meeting, event) {
+                            this.meeting_menu_open = !this.meeting_menu_open;
+                        }
+                        cx.notify();
+                    })),
+            )
+            .children(menu);
+        let export_note = exported.map(|saved| {
+            div()
+                .text_size(px(11.5))
+                .text_color(rgb(if saved { POSITIVE } else { NEGATIVE }))
+                .child(if saved {
+                    "Saved to Downloads"
+                } else {
+                    "Export failed"
+                })
+        });
         let details = meeting.details.clone().unwrap_or_default();
         // The app chip is left out when it only repeats the platform ("WhatsApp" twice).
         let app_label = details
@@ -10328,9 +10469,10 @@ impl AppWindow {
                                 div()
                                     .flex()
                                     .flex_wrap()
+                                    .items_center()
                                     .gap_2()
                                     .when(!armed, |buttons| {
-                                        buttons.child(copy).child(export).child(reveal)
+                                        buttons.child(copy).child(more).children(export_note)
                                     })
                                     .when_some(delete, |buttons, delete| buttons.child(delete)),
                             ),
@@ -10440,7 +10582,7 @@ impl AppWindow {
                             .when(permission, |header| {
                                 header.child(
                                     div().flex().child(
-                                        glyph_button(Glyph::Shield, "Allow Hello to hear calls")
+                                        glyph_button(Glyph::Shield, "Allow")
                                             .id("meeting-failure-permission")
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 request_screen_capture_access();
@@ -10461,7 +10603,7 @@ impl AppWindow {
                     .child(tab("Summary", MeetingTab::Summary, current))
                     .child(tab("Transcript", MeetingTab::Transcript, current))
                     .child(tab("My notes", MeetingTab::Notes, current))
-                    .child(tab("Overview", MeetingTab::Overview, current)),
+                    .child(tab("Details", MeetingTab::Overview, current)),
             )
             .child(body)
             .when(ask_ready, |detail| detail.child(ask_bar))
@@ -11221,7 +11363,7 @@ impl AppWindow {
                 .items_center()
                 .text_size(px(12.0))
                 .text_color(rgb(MUTED))
-                .child("Creating Config...")
+                .child("Creating\u{2026}")
                 .into_any_element(),
             PersonalWorkspaceState::Ready | PersonalWorkspaceState::Error => {
                 glyph_button(Glyph::Pencil, "Edit config")
@@ -11271,69 +11413,62 @@ impl AppWindow {
             }))
         });
         let commands_position = self.commands_toggle.render_position(window);
-        let commands_toggle_control = if self.pending_microphone_policy
+        let commands_switch = if self.pending_microphone_policy
             == Some(MicrophonePolicyChange::KeepReadyAndEnableCommands)
         {
-            compact_button(icon_label(
-                Glyph::Mic,
-                TEXT_SOFT,
-                "Keep Microphone Ready & Enable Commands",
-            ))
-            .id("confirm-enable-commands")
-            .on_click(cx.listener(|this, _, _, cx| {
-                cx.stop_propagation();
-                if let Err(error) = this.update_microphone_policy(
-                    MicrophonePolicyChange::KeepReadyAndEnableCommands,
-                    cx,
-                ) {
-                    tracing::error!(%error, "could not update microphone policy");
-                }
-            }))
-            .into_any_element()
-        } else {
-            div()
-                .flex()
-                .items_center()
-                .gap_3()
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(TEXT_SOFT))
-                        .child("Voice commands"),
-                )
-                .child(toggle(commands_position))
+            glyph_button(Glyph::Mic, "Keep microphone ready and turn on")
+                .id("confirm-enable-commands")
+                .flex_none()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    if let Err(error) = this.update_microphone_policy(
+                        MicrophonePolicyChange::KeepReadyAndEnableCommands,
+                        cx,
+                    ) {
+                        tracing::error!(%error, "could not update microphone policy");
+                    }
+                }))
                 .into_any_element()
+        } else {
+            toggle(commands_position)
         };
-        let commands_control = div()
-            .flex()
-            .items_center()
-            .gap_3()
-            .child(config_control)
-            .when_some(copy_prompt, |controls, prompt| controls.child(prompt))
-            .child(div().w(px(1.0)).h(px(16.0)).bg(tone(LINE)))
+        let commands_settings = settings_panel()
             .child(
-                div()
-                    .id("commands-enabled")
-                    .flex()
-                    .items_center()
-                    .child(commands_toggle_control)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let enabled = !this.settings.commands_enabled;
-                        if enabled && this.settings.release_microphone_while_idle {
-                            this.pending_microphone_policy =
-                                Some(MicrophonePolicyChange::KeepReadyAndEnableCommands);
-                            cx.notify();
-                            return;
-                        }
-                        if let Err(error) = this.developer_set_commands_enabled(enabled, cx) {
-                            tracing::error!(%error, "could not save app settings");
-                        }
-                    })),
+                settings_row(
+                    "Run commands by voice",
+                    "Say one of the phrases below to control your Mac. Dictation works either way.",
+                    commands_switch,
+                )
+                .id("commands-enabled")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let enabled = !this.settings.commands_enabled;
+                    if enabled && this.settings.release_microphone_while_idle {
+                        this.pending_microphone_policy =
+                            Some(MicrophonePolicyChange::KeepReadyAndEnableCommands);
+                        cx.notify();
+                        return;
+                    }
+                    if let Err(error) = this.developer_set_commands_enabled(enabled, cx) {
+                        tracing::error!(%error, "could not save app settings");
+                    }
+                })),
             )
-            .into_any_element();
+            .child(
+                settings_row(
+                    "Your own commands",
+                    "Written in TypeScript, for people who code.",
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .children(copy_prompt)
+                        .child(config_control),
+                )
+                .border_b_0(),
+            );
         let context_label = self.current_context_label();
-        if self.shows_detail() {
+        if self.shows_detail(Pane::Commands) {
             let selected = self.selected_command.clone();
             let detail = div()
                 .id("command-detail")
@@ -11341,7 +11476,7 @@ impl AppWindow {
                 .overflow_y_scroll()
                 .child(self.render_command_detail(selected.as_deref(), &context_label))
                 .into_any_element();
-            return self.detail_page("Commands", None, detail, cx);
+            return self.detail_page("Voice commands", None, detail, cx);
         }
         let query = self
             .command_search
@@ -11410,48 +11545,16 @@ impl AppWindow {
         }
 
         let no_commands = groups.is_empty();
-        let commands_off = !self.settings.commands_enabled;
-        let off_banner = commands_off.then(|| {
-            compact_panel()
-                .flex_none()
-                .px_4()
-                .py_3()
-                .flex()
-                .items_center()
-                .gap_3()
-                .bg(tinted(TINT_ORANGE, 0.08))
-                .border_color(tinted(TINT_ORANGE, 0.3))
-                .child(glyph_badge(Glyph::Power, 30.0, TINT_ORANGE))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .child(
-                            div()
-                                .text_size(px(12.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child("Voice commands are off"),
-                        )
-                        .child(div().text_size(px(11.0)).text_color(rgb(MUTED)).child(
-                            "Switch them on at the top right to run these by voice. \
-                                     Dictation works either way.",
-                        )),
-                )
-        });
         div()
             .size_full()
             .flex()
             .flex_col()
-            .child(pane_header_with_subtitle(
-                "Commands",
-                "Phrases you can say to control your Mac hands-free.",
-                Some(commands_control),
-            ))
+            .child(pane_header("Voice commands"))
             .child(page_list(
                 "commands-list",
                 div()
-                    .w_full()
+                    .w(px(page_width(window)))
+                    .flex_none()
                     .flex()
                     .flex_col()
                     .when_some(last_error, |column, error| {
@@ -11461,7 +11564,7 @@ impl AppWindow {
                                 .child(error_message("Personal commands are not loading.", error)),
                         )
                     })
-                    .when_some(off_banner, |column, banner| column.child(banner.mb_3()))
+                    .child(commands_settings.mb_3())
                     .child(self.command_search.entity.clone())
                     .when(no_commands, |column| {
                         column.child(empty_card(if query.is_empty() {
@@ -12270,6 +12373,7 @@ impl AppWindow {
             Pane::History => self.render_history(window, cx),
             Pane::Modes => self.render_modes(window, cx),
             Pane::Settings => self.render_settings(window, cx),
+            Pane::Advanced => self.render_advanced(window, cx),
             Pane::General => self.render_general(window, cx),
             Pane::Appearance => self.render_appearance(window, cx),
             Pane::Sounds => self.render_sounds(window, cx),
@@ -12315,12 +12419,12 @@ impl Render for AppWindow {
                 } else if this.transcription_picker_language.is_some() {
                     cx.stop_propagation();
                     this.dismiss_transcription_picker(cx);
+                } else if this.shows_detail(this.pane) {
+                    cx.stop_propagation();
+                    this.close_detail(cx);
                 } else if this.pane.is_sheet() {
                     cx.stop_propagation();
                     this.close_settings_sheet(cx);
-                } else if this.shows_detail() {
-                    cx.stop_propagation();
-                    this.close_detail(cx);
                 }
             }))
             .on_mouse_down(
@@ -12721,7 +12825,8 @@ fn background_quit_text(show_menu_bar_icon: bool, show_dock_icon: bool) -> &'sta
 }
 
 fn hotkey_idle_width(keycap_count: usize) -> f32 {
-    (112.0 + hotkey_keycaps_width(keycap_count)).max(HOTKEY_MIN_WIDTH)
+    // The padding, the gap and the pencil.
+    40.0 + hotkey_keycaps_width(keycap_count)
 }
 
 const fn hotkey_kind_index(kind: HotkeyKind) -> usize {
@@ -12840,7 +12945,7 @@ fn hotkey_binding_conflicts(
     if kind != HotkeyKind::MeetingNotes
         && let Some(meeting) = &settings.meeting_notes_hotkey
     {
-        others.push(("Used by Meeting notes", meeting.clone()));
+        others.push(("Used by Take notes", meeting.clone()));
     }
     if crate::DEVELOPER_FEATURES_ENABLED {
         others.push((
@@ -12983,7 +13088,7 @@ const SETTINGS_INDEX: &[SearchEntry<Pane>] = &[
         keywords: "hotkey shortcut key option fn hold keyboard",
     },
     SearchEntry {
-        title: "Double-tap to lock",
+        title: "Hands-free",
         page: Pane::Settings,
         keywords: "hands free lock double tap continuous",
     },
@@ -12994,16 +13099,16 @@ const SETTINGS_INDEX: &[SearchEntry<Pane>] = &[
     },
     SearchEntry {
         title: "Learn from your fixes",
-        page: Pane::Settings,
+        page: Pane::Advanced,
         keywords: "learn corrections edits dictionary names spelling automatic",
     },
     SearchEntry {
         title: "Names on screen",
-        page: Pane::Settings,
+        page: Pane::Advanced,
         keywords: "screen names context window spelling hints",
     },
     SearchEntry {
-        title: "Meeting notes shortcut",
+        title: "Take notes shortcut",
         page: Pane::Settings,
         keywords: "meeting notetaker shortcut start stop record option m",
     },
@@ -13014,42 +13119,42 @@ const SETTINGS_INDEX: &[SearchEntry<Pane>] = &[
     },
     SearchEntry {
         title: "Remove filler words",
-        page: Pane::Settings,
+        page: Pane::Advanced,
         keywords: "um uh erm fillers clean smart editing",
     },
     SearchEntry {
         title: "Scratch that",
-        page: Pane::Settings,
+        page: Pane::Advanced,
         keywords: "delete undo sentence smart editing",
     },
     SearchEntry {
         title: "Spoken line breaks",
-        page: Pane::Settings,
+        page: Pane::Advanced,
         keywords: "new line paragraph enter smart editing",
     },
     SearchEntry {
         title: "Numbered lists",
-        page: Pane::Settings,
+        page: Pane::Advanced,
         keywords: "list number bullet smart editing",
     },
     SearchEntry {
         title: "End with a full stop",
-        page: Pane::Settings,
+        page: Pane::Advanced,
         keywords: "period punctuation dot smart editing",
     },
     SearchEntry {
         title: "Press enter by voice",
-        page: Pane::Settings,
+        page: Pane::Advanced,
         keywords: "press enter return send submit message smart editing",
     },
     SearchEntry {
         title: "Bangla full stop",
-        page: Pane::Settings,
+        page: Pane::Advanced,
         keywords: "dari danda punctuation bengali",
     },
     SearchEntry {
         title: "Numbers in Bangla",
-        page: Pane::Settings,
+        page: Pane::Advanced,
         keywords: "digits numerals bengali",
     },
     SearchEntry {
@@ -13064,13 +13169,23 @@ const SETTINGS_INDEX: &[SearchEntry<Pane>] = &[
     },
     SearchEntry {
         title: "Snippets",
-        page: Pane::Dictionary,
+        page: Pane::Snippets,
         keywords: "snippet text expansion phrase address signature sign off",
+    },
+    SearchEntry {
+        title: "Transforms",
+        page: Pane::Transforms,
+        keywords: "rewrite selected text shorter formal translate writing option number",
     },
     SearchEntry {
         title: "Modes",
         page: Pane::Modes,
-        keywords: "per app style replacements transformations rules mode",
+        keywords: "per app style replacements transformations rules text rules mode",
+    },
+    SearchEntry {
+        title: "Microphone mode",
+        page: Pane::Advanced,
+        keywords: "keep ready release idle microphone open",
     },
     SearchEntry {
         title: "Voice commands",
@@ -13081,6 +13196,16 @@ const SETTINGS_INDEX: &[SearchEntry<Pane>] = &[
         title: "Suggest while typing",
         page: Pane::Typing,
         keywords: "autocomplete prediction tab suggestions hello type",
+    },
+    SearchEntry {
+        title: "Check grammar",
+        page: Pane::Typing,
+        keywords: "grammar spelling mistakes proofread fix correct english",
+    },
+    SearchEntry {
+        title: "Finish my sentence",
+        page: Pane::Typing,
+        keywords: "complete sentence phrase autocomplete ai option tab",
     },
     SearchEntry {
         title: "Learn from what you type",
@@ -13128,7 +13253,7 @@ const SETTINGS_INDEX: &[SearchEntry<Pane>] = &[
         keywords: "retention days delete clear privacy history",
     },
     SearchEntry {
-        title: "Polish with on-device AI",
+        title: "Use AI polish",
         page: Pane::Settings,
         keywords: "ai polish clean up tidy rewrite grammar fillers punctuation model llm",
     },
@@ -13506,7 +13631,7 @@ fn format_count(count: usize) -> String {
 
 /// Hello's release number, shown in the app and used for updates. Keep it equal to
 /// CFBundleShortVersionString in app/Info.plist and the version in Cargo.toml.
-pub(crate) const APP_VERSION: &str = "1.2.0";
+pub(crate) const APP_VERSION: &str = "1.3.0";
 
 /// Hello's logo for the top of the sidebar: the app icon's body without its shadow margin
 /// (`branding/make-icon.py` draws it). Decoded once and shared, so the window doesn't redo
@@ -14305,14 +14430,13 @@ fn render_daily_words(insights: &HistoryInsights, today: i64) -> AnyElement {
 }
 
 /// A page's big title, as the first thing on the page.
-fn page_title(title: String) -> AnyElement {
+fn page_title(title: String) -> Div {
     div()
         .pb(px(18.0))
         .text_size(px(26.0))
         .font_weight(FontWeight::BOLD)
         .text_color(rgb(TEXT))
         .child(title)
-        .into_any_element()
 }
 
 /// The warm gradient banner the owner kept from the prototype. It stays dark with white
@@ -14384,6 +14508,67 @@ fn plain_list() -> Div {
 /// The width of a page's one column in this window.
 fn page_width(window: &Window) -> f32 {
     (f32::from(window.viewport_size().width) - SIDEBAR_WIDTH - 64.0).min(PANE_CONTENT_WIDTH)
+}
+
+/// The tab list of the Settings sheet.
+const SETTINGS_TABS_WIDTH: f32 = 208.0;
+
+fn settings_sheet_width(viewport: Size<Pixels>) -> f32 {
+    (f32::from(viewport.width) - 80.0).clamp(560.0, 900.0)
+}
+
+/// The ⋯ button that opens a menu with the less used actions.
+fn more_button(open: bool) -> Div {
+    header_button(glyph(Glyph::More, 16.0, TEXT))
+        .w(px(34.0))
+        .px_0()
+        .justify_center()
+        .when(open, |button| button.bg(tone(SURFACE_SELECTED)))
+}
+
+/// The box of a ⋯ menu, below its button. The caller lines up its left or right edge.
+fn more_menu(width: f32) -> Div {
+    div()
+        .absolute()
+        .top(px(34.0))
+        .w(px(width))
+        .p_1()
+        .rounded(px(10.0))
+        .border_1()
+        .border_color(rgba(0xffffff1f))
+        .bg(rgb(POPOVER))
+        .shadow_lg()
+        .occlude()
+}
+
+/// The line between two parts of a menu.
+fn menu_line() -> Div {
+    div().h(px(1.0)).my_1().bg(tone(LINE))
+}
+
+/// A tab above a page's content.
+fn page_tab(id: impl Into<SharedString>, label: String, selected: bool) -> gpui::Stateful<Div> {
+    div()
+        .id(id.into())
+        .h(px(34.0))
+        .mr(px(18.0))
+        .flex()
+        .flex_col()
+        .justify_between()
+        .cursor_pointer()
+        .child(
+            div()
+                .pt(px(8.0))
+                .text_size(px(13.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(if selected { TEXT } else { MUTED }))
+                .child(label),
+        )
+        .child(div().h(px(2.0)).when(selected, |bar| bar.bg(rgb(TEXT))))
+}
+
+fn page_tabs() -> Div {
+    div().flex().border_b_1().border_color(tone(LINE))
 }
 
 /// A page's scrolling column below its header.
@@ -15002,7 +15187,7 @@ const fn permission_action_label(action: PermissionAction) -> &'static str {
         PermissionAction::RequestMicrophone => "Allow",
         PermissionAction::OpenMicrophoneSettings => "Open Settings",
         PermissionAction::OpenInputMonitoringSettings
-        | PermissionAction::OpenAccessibilitySettings => "Grant Access",
+        | PermissionAction::OpenAccessibilitySettings => "Allow",
     }
 }
 
@@ -15105,10 +15290,62 @@ fn is_function_key(label: &str) -> bool {
 }
 
 impl AppWindow {
+    /// The tabs of the Writing page.
+    fn writing_tabs(&self, cx: &mut Context<Self>) -> Div {
+        page_tabs().children([Pane::Transforms, Pane::Typing].map(|page| {
+            page_tab(
+                format!("writing-tab-{page:?}"),
+                page.label().to_string(),
+                self.main_pane == page,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if this.main_pane != page {
+                    this.select_pane(page, cx);
+                }
+            }))
+        }))
+    }
+
     fn render_typing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let suggest_position = self.typing_suggest_toggle.render_position(window);
         let learn_position = self.typing_learn_toggle.render_position(window);
+        let grammar_position = self.typing_grammar_toggle.render_position(window);
+        let finish_position = self.typing_finish_toggle.render_position(window);
         let enabled = self.settings.typing.enabled;
+        let ai_ready = crate::polish::ready();
+        let grammar_row = settings_row(
+            "Check grammar",
+            if ai_ready {
+                "When you stop typing, Hello checks the sentence before the cursor. If something is wrong, it shows the fix. Press Tab to use it."
+            } else {
+                "Needs AI polish: turn it on in Settings → Dictation first. Then Hello checks the sentence before the cursor when you stop typing."
+            },
+            toggle(grammar_position),
+        )
+        .id("typing-grammar")
+        .on_click(cx.listener(|this, _, _, cx| {
+            let on = !this.settings.typing.check_grammar;
+            if this.update_settings(cx, |settings| settings.typing.check_grammar = on) {
+                this.typing_grammar_toggle.set_enabled(on);
+            }
+        }));
+        let finish_row = settings_row(
+            "Finish my sentence",
+            if ai_ready {
+                "Press ⌥Tab and the AI writes the rest of your sentence. Press Tab to use it, or keep typing."
+            } else {
+                "Needs AI polish: turn it on in Settings → Dictation first. Then ⌥Tab writes the rest of your sentence."
+            },
+            toggle(finish_position),
+        )
+        .id("typing-finish")
+        .border_b_0()
+        .on_click(cx.listener(|this, _, _, cx| {
+            let on = !this.settings.typing.finish_sentence;
+            if this.update_settings(cx, |settings| settings.typing.finish_sentence = on) {
+                this.typing_finish_toggle.set_enabled(on);
+            }
+        }));
         let stats = crate::typing::stats();
         let armed = self.typing_forget_armed;
         let suggest_row = settings_row(
@@ -15196,13 +15433,16 @@ impl AppWindow {
             cx.notify();
         }));
         settings_pane_titled(
-            "Typing",
+            "Writing",
             "typing-scroll",
             // A plain block like the General page: inside a flex column the rows did not
             // push their toggles to the right edge.
             div()
-                .child(settings_section_label("HELLO TYPE"))
+                .child(self.writing_tabs(cx))
+                .child(settings_section_label("SUGGESTIONS"))
                 .child(settings_panel().child(suggest_row).child(learn_row))
+                .child(settings_section_label("AI HELP"))
+                .child(settings_panel().child(grammar_row).child(finish_row))
                 .child(settings_section_label("WHAT HELLO HAS LEARNED"))
                 .child(render_profile_tiles(&[
                     (
@@ -15238,7 +15478,7 @@ impl AppWindow {
                     settings_panel().child(
                         settings_row(
                             "Everything stays on this Mac",
-                            "What Hello learns is kept in its data folder and never leaves your Mac. Password fields and secure keyboard entry are never read. Forget everything moves the learned words to the Trash.",
+                            "What Hello learns is kept in its data folder and never leaves your Mac. The grammar check and Finish my sentence use the AI model on this Mac too. Password fields and secure keyboard entry are never read. Forget everything moves the learned words to the Trash.",
                             forget,
                         )
                         .border_b_0(),
@@ -15262,8 +15502,8 @@ impl AppWindow {
                 entity: search,
                 _subscriptions: vec![changed],
             },
-            phrase: plain("Word or phrase, e.g. Dhruba, Optify, MinuteCampus", cx),
-            heard_as: plain("What Hello writes instead, e.g. Druba, Drooba", cx),
+            phrase: plain("Word or phrase, e.g. Anika, Lumora, GitHub", cx),
+            heard_as: plain("What Hello writes instead, e.g. Annika, Anica", cx),
             body: ProcessingInput {
                 entity: cx.new(|cx| {
                     TextInput::multiline(cx, "The text to paste when you say the phrase", "")
@@ -15590,7 +15830,7 @@ impl AppWindow {
     }
 
     fn render_dictionary(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let snippets_page = self.pane == Pane::Snippets;
+        let snippets_page = self.main_pane == Pane::Snippets;
         let query = self
             .dictionary
             .search
@@ -15602,7 +15842,12 @@ impl AppWindow {
         let search = div()
             .w(px(200.0))
             .child(self.dictionary.search.entity.clone());
-        let add = glyph_button(Glyph::Plus, "Add new")
+        let add_label = if snippets_page {
+            "Add snippet"
+        } else {
+            "Add word"
+        };
+        let add = glyph_button(Glyph::Plus, add_label)
             .id("dictionary-add")
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.open_dictionary_form(None, "", window, cx);
@@ -15632,14 +15877,19 @@ impl AppWindow {
             .map(|(index, entry)| (index, entry.clone()))
             .collect();
         let total = of_page.len();
-        let learned_count = of_page.iter().filter(|(_, entry)| entry.learned).count();
+        let learned_count = self
+            .dictionary
+            .dictionary
+            .entries
+            .iter()
+            .filter(|entry| entry.learned && !entry.snippet)
+            .count();
         let entries: Vec<(usize, DictionaryEntry)> = of_page
             .into_iter()
             .filter(|(_, entry)| {
                 snippets_page
                     || match tab {
                         DictionaryTab::All => true,
-                        DictionaryTab::Mine => !entry.learned,
                         DictionaryTab::Learned => entry.learned,
                     }
             })
@@ -15785,54 +16035,43 @@ impl AppWindow {
                 )
             }
         });
-        let tab_button = |label: String, which: DictionaryTab| {
-            let selected = which == tab;
-            div()
-                .id(SharedString::from(format!("dictionary-tab-{which:?}")))
-                .h(px(34.0))
-                .mr(px(18.0))
-                .flex()
-                .flex_col()
-                .justify_between()
-                .cursor_pointer()
-                .child(
-                    div()
-                        .pt(px(8.0))
-                        .text_size(px(13.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(if selected { TEXT } else { MUTED }))
-                        .child(label),
-                )
-                .child(div().h(px(2.0)).when(selected, |bar| bar.bg(rgb(TEXT))))
-                .on_click(cx.listener(move |this, _, _, cx| {
+        let word_tab = |label: String, which: DictionaryTab| {
+            let selected = !snippets_page && which == tab;
+            page_tab(format!("dictionary-tab-{which:?}"), label, selected).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    if this.main_pane != Pane::Dictionary {
+                        this.select_pane(Pane::Dictionary, cx);
+                    }
                     this.dictionary.tab = which;
                     cx.notify();
-                }))
+                },
+            ))
         };
-        let tabs = (!snippets_page && total > 0).then(|| {
-            div()
-                .flex()
-                .border_b_1()
-                .border_color(tone(LINE))
-                .child(tab_button("All".into(), DictionaryTab::All))
-                .child(tab_button("Added by you".into(), DictionaryTab::Mine))
-                .child(tab_button(
-                    if learned_count > 0 {
-                        format!("Learned \u{b7} {learned_count}")
-                    } else {
-                        "Learned".into()
-                    },
-                    DictionaryTab::Learned,
-                ))
-        });
+        let tabs = page_tabs()
+            .child(word_tab("Words".into(), DictionaryTab::All))
+            .child(word_tab(
+                if learned_count > 0 {
+                    format!("Learned \u{b7} {learned_count}")
+                } else {
+                    "Learned".into()
+                },
+                DictionaryTab::Learned,
+            ))
+            .child(
+                page_tab("dictionary-tab-snippets", "Snippets".into(), snippets_page).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        if this.main_pane != Pane::Snippets {
+                            this.select_pane(Pane::Snippets, cx);
+                        }
+                    }),
+                ),
+            );
         let empty_message = if total == 0 {
             None
         } else if !query.is_empty() {
             Some("Nothing matches your search.")
-        } else if tab == DictionaryTab::Learned {
+        } else if !snippets_page && tab == DictionaryTab::Learned && learned_count == 0 {
             Some("Nothing learned yet. Fix a name right after dictating it and it shows up here.")
-        } else if tab == DictionaryTab::Mine {
-            Some("Every word here was learned. Press Add new to add your own.")
         } else {
             None
         };
@@ -15860,14 +16099,7 @@ impl AppWindow {
             .size_full()
             .flex()
             .flex_col()
-            .child(pane_header_with_action(
-                if snippets_page {
-                    "Snippets"
-                } else {
-                    "Dictionary"
-                },
-                Some(header_action),
-            ))
+            .child(pane_header_with_action("Dictionary", Some(header_action)))
             .child(
                 div()
                     .id("dictionary-scroll")
@@ -15885,6 +16117,7 @@ impl AppWindow {
                                 .flex()
                                 .flex_col()
                                 .gap_4()
+                                .child(tabs)
                                 .children(banner)
                                 .children(form)
                                 .when_some(error, |content, error| {
@@ -15893,7 +16126,6 @@ impl AppWindow {
                                         error,
                                     )))
                                 })
-                                .children(tabs)
                                 .children(list),
                         ),
                     ),
@@ -16130,7 +16362,7 @@ impl AppWindow {
             .size_full()
             .flex()
             .flex_col()
-            .child(pane_header_with_action("Transforms", Some(switch)))
+            .child(pane_header_with_action("Writing", Some(switch)))
             .child(
                 div()
                     .id("transforms-scroll")
@@ -16148,6 +16380,7 @@ impl AppWindow {
                                 .flex()
                                 .flex_col()
                                 .gap_4()
+                                .child(self.writing_tabs(cx))
                                 .child(sunset_banner(
                                     "Rewrite any text with one key",
                                     "Select text in any app and press \u{2325} with a number. The AI \
@@ -16222,21 +16455,21 @@ impl AppWindow {
 
 /// Entries for `hello preview dictionary`.
 fn sample_dictionary() -> Dictionary {
-    let mut dhruba = DictionaryEntry::new("Dhruba");
-    dhruba.heard_as = "Druba, Drooba".into();
-    dhruba.starred = true;
+    let mut anika = DictionaryEntry::new("Anika");
+    anika.heard_as = "Annika, Anica".into();
+    anika.starred = true;
     let mut sign_off = DictionaryEntry::new("my sign-off");
     sign_off.snippet = true;
-    sign_off.body = "Best regards,\nDhruba Datta".into();
-    let mut tawhid = DictionaryEntry::new("Tawhid");
-    tawhid.heard_as = "Tohit".into();
-    tawhid.learned = true;
+    sign_off.body = "Best regards,\nAlex Rahman".into();
+    let mut tanvir = DictionaryEntry::new("Tanvir");
+    tanvir.heard_as = "Tamir".into();
+    tanvir.learned = true;
     Dictionary {
         entries: vec![
-            DictionaryEntry::new("MinuteCampus"),
-            dhruba,
-            tawhid,
-            DictionaryEntry::new("Optify"),
+            DictionaryEntry::new("Brightline"),
+            anika,
+            tanvir,
+            DictionaryEntry::new("Lumora"),
             sign_off,
         ],
     }
@@ -16775,28 +17008,36 @@ mod tests {
         let (view, cx) = cx.add_window_view(editor_fixture);
         cx.update(|_, cx| {
             view.update(cx, |view, cx| {
-                view.select_pane(Pane::Modes, cx);
-                assert!(!view.shows_detail(), "a page opens on its list");
-                view.detail_open = true;
-                assert!(view.shows_detail());
+                // A dictation stays open behind Settings.
+                view.history = preview_history();
+                view.select_pane(Pane::History, cx);
+                let id = view.history_entries.first().expect("sample history").id;
+                assert!(
+                    !view.shows_detail(Pane::History),
+                    "a page opens on its list"
+                );
+                view.open_history_entry(id, cx);
+                assert!(view.shows_detail(Pane::History));
 
                 // Settings open over the page and leave it as it was.
-                view.select_pane(Pane::General, cx);
-                view.close_settings_sheet(cx);
-                assert!(view.shows_detail());
+                view.select_pane(Pane::Advanced, cx);
+                assert!(view.shows_detail(Pane::History));
 
+                view.close_settings_sheet(cx);
+                assert!(view.shows_detail(Pane::History));
                 view.close_detail(cx);
-                assert!(!view.shows_detail());
+                assert!(!view.shows_detail(Pane::History));
 
                 // Another page starts on its own list.
                 view.detail_open = true;
-                view.select_pane(Pane::History, cx);
+                view.select_pane(Pane::Meetings, cx);
                 assert!(!view.detail_open);
 
                 // An item that is gone falls back to the list.
+                view.select_pane(Pane::History, cx);
                 view.detail_open = true;
                 view.selected_history = Some(u64::MAX);
-                assert!(!view.shows_detail());
+                assert!(!view.shows_detail(Pane::History));
             })
         });
     }
@@ -17498,10 +17739,10 @@ mod tests {
 
     #[test]
     fn meeting_transcript_markdown_becomes_named_lines() {
-        let markdown = "# Pricing review\n\n**00:00 Dhruba**  Let's settle the price.\n**00:06 Others**  Eight dollars a seat.\n\nnot a line\n";
+        let markdown = "# Pricing review\n\n**00:00 Anika**  Let's settle the price.\n**00:06 Others**  Eight dollars a seat.\n\nnot a line\n";
         assert_eq!(
             transcript_from_markdown(markdown),
-            "Dhruba: Let's settle the price.\nOthers: Eight dollars a seat.\n"
+            "Anika: Let's settle the price.\nOthers: Eight dollars a seat.\n"
         );
     }
 
@@ -17564,14 +17805,15 @@ mod tests {
                 Pane::Profile,
                 Pane::Dictionary,
                 Pane::Snippets,
-                Pane::Transforms,
                 Pane::Modes,
-                Pane::Commands,
+                Pane::Transforms,
                 Pane::Typing,
+                Pane::Commands,
                 Pane::General,
                 Pane::Settings,
                 Pane::Appearance,
                 Pane::Sounds,
+                Pane::Advanced,
                 Pane::Account,
             ]
         );
@@ -17580,20 +17822,38 @@ mod tests {
     #[test]
     fn the_sidebar_lists_its_pages_in_groups() {
         let mut groups: Vec<(&str, Vec<&str>)> = Vec::new();
-        for pane in Pane::all(false).into_iter().filter(|pane| !pane.is_sheet()) {
+        for pane in Pane::all(false)
+            .into_iter()
+            .filter(|pane| !pane.is_sheet() && pane.sidebar_page() == *pane)
+        {
+            let label = pane.sidebar_item().0;
             match groups.last_mut() {
-                Some((group, pages)) if *group == pane.group() => pages.push(pane.label()),
-                _ => groups.push((pane.group(), vec![pane.label()])),
+                Some((group, pages)) if *group == pane.group() => pages.push(label),
+                _ => groups.push((pane.group(), vec![label])),
             }
         }
         assert_eq!(
             groups,
             [
                 ("Overview", vec!["Home", "Notetaker", "History", "Insights"]),
-                ("Your words", vec!["Dictionary", "Snippets"]),
-                ("Tools", vec!["Transforms", "Modes", "Commands", "Typing"]),
+                ("Your words", vec!["Dictionary", "Modes"]),
+                ("Tools", vec!["Writing", "Voice commands"]),
             ]
         );
+        assert_eq!(Pane::Snippets.sidebar_page(), Pane::Dictionary);
+        assert_eq!(Pane::Typing.sidebar_page(), Pane::Transforms);
+        for pane in Pane::all(true) {
+            assert_eq!(pane.sidebar_page().group(), pane.group());
+        }
+    }
+
+    #[test]
+    fn settings_search_names_each_setting_once() {
+        let mut titles: Vec<&str> = SETTINGS_INDEX.iter().map(|entry| entry.title).collect();
+        let count = titles.len();
+        titles.sort_unstable();
+        titles.dedup();
+        assert_eq!(titles.len(), count);
     }
 
     #[test]
@@ -17607,14 +17867,15 @@ mod tests {
                 Pane::Profile,
                 Pane::Dictionary,
                 Pane::Snippets,
-                Pane::Transforms,
                 Pane::Modes,
-                Pane::Commands,
+                Pane::Transforms,
                 Pane::Typing,
+                Pane::Commands,
                 Pane::General,
                 Pane::Settings,
                 Pane::Appearance,
                 Pane::Sounds,
+                Pane::Advanced,
                 Pane::Account,
                 Pane::HudLab,
                 Pane::Activity,

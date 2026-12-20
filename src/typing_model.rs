@@ -377,7 +377,7 @@ mod tests {
     fn secrets_links_and_numbers_are_not_words() {
         assert_eq!(clean_word("hello,"), Some("hello".into()));
         assert_eq!(clean_word("4111111111111111"), None);
-        assert_eq!(clean_word("dhruba@example.com"), None);
+        assert_eq!(clean_word("anika@example.com"), None);
         assert_eq!(clean_word("https://hello.minutecampus.com"), None);
         assert_eq!(clean_word("sk-abcdefghijklmnopqrstuvwxyz0123456789"), None);
         assert_eq!(clean_word("mp3"), Some("mp3".into()));
@@ -412,22 +412,22 @@ mod tests {
     #[test]
     fn a_started_word_is_completed() {
         let model = learned(&[
-            "Best regards, Dhruba",
-            "Best regards, Dhruba",
-            "Best regards, Dhruba",
+            "Best regards, Anika",
+            "Best regards, Anika",
+            "Best regards, Anika",
         ]);
         let (tokens, prefix) = split_at_caret("Best reg");
         assert_eq!(prefix, "reg");
         let suggestion = model.predict(&tokens, &prefix).unwrap();
         assert_eq!(suggestion.words[0], "regards");
-        assert_eq!(suggestion.insertion(), "ards Dhruba");
+        assert_eq!(suggestion.insertion(), "ards Anika");
         // A word seen often is completed even without context, after three letters.
-        let (tokens, prefix) = split_at_caret("yours Dhr");
+        let (tokens, prefix) = split_at_caret("yours Ani");
         assert_eq!(
             model.predict(&tokens, &prefix).unwrap().words,
-            vec!["Dhruba"]
+            vec!["Anika"]
         );
-        assert_eq!(model.predict(&tokens, "Dh"), None);
+        assert_eq!(model.predict(&tokens, "An"), None);
     }
 
     #[test]

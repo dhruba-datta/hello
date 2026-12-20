@@ -5,19 +5,17 @@
     <link>https://hello.minutecampus.com/appcast.xml</link>
     <language>en</language>
     <item>
-      <title>Hello 1.3.3</title>
-      <pubDate>Sun, 20 Dec 2026 22:17:52 +0000</pubDate>
-      <sparkle:version>23</sparkle:version>
-      <sparkle:shortVersionString>1.3.3</sparkle:shortVersionString>
+      <title>Hello 1.3.4</title>
+      <pubDate>Sun, 20 Dec 2026 22:28:15 +0000</pubDate>
+      <sparkle:version>24</sparkle:version>
+      <sparkle:shortVersionString>1.3.4</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
-      <description><![CDATA[<h2>Hello 1.3.3</h2><ul><li>New Insights page: a green activity calendar with Month and Year views; hover a day to see its words and dictations</li>
-<li>Time saved against typing, and your speaking speed</li>
-<li>When you dictate: your busiest hours and days of the week</li>
-<li>Where you dictate: your apps with their logos and how many words went into each</li>
-<li>How Hello is working: how fast your text is ready, AI polish and your languages, explained in plain words</li></ul>]]></description>
-      <enclosure url="https://github.com/dhruba-datta/hello/releases/download/v1.3.3/Hello.dmg"
-        length="40630994" type="application/octet-stream"
-        sparkle:edSignature="2KHWj/UUPw7+n3rl73o9Auz4BoSCy+P0LOnonVQri5cte0u0tIprFnfwjUIWeukKSXyROexOAPFFyslilwNSAw==" />
+      <description><![CDATA[<h2>Hello 1.3.4</h2><ul><li>App icons in History: the All apps menu shows each app's icon and count, and the button shows the app you picked</li>
+<li>A voice command that works in one app shows that app's icon</li>
+<li>Safari's logo now shows wherever Hello lists apps</li></ul>]]></description>
+      <enclosure url="https://github.com/dhruba-datta/hello/releases/download/v1.3.4/Hello.dmg"
+        length="40622667" type="application/octet-stream"
+        sparkle:edSignature="mBTFkPriRpZSqlxmEQwH56rnrgCvZG5GicRhTChOVGcGZIEUPmQvrZ8a9W0YlJd7fBa+JjY5JlLy6zHpOtNvCA==" />
     </item>
   </channel>
 </rss>

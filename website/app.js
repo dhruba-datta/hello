@@ -316,11 +316,11 @@
   const shotCaption = $("#shot-caption");
   const shotPanel = $("#shot-panel");
   const shots = {
-    home: ["Hello's Home page: today's dictations, a streak and words-per-minute card, and a Notetaker strip.", "Home: today's dictations with Copy on every row, your streak, speed and time saved."],
-    meetings: ["Hello's Notetaker page: a list of meetings and the transcript of one, with an ask box.", "Notetaker: search your meetings, read who said what, and ask about any meeting."],
-    insights: ["Hello's Insights page with stats and a streak calendar.", "Insights: words, speed, time saved, your streak and the apps you use."],
+    home: ["Hello's Home page: a greeting, meeting notes and today's dictations, next to the sidebar.", "Home: your meeting notes and today's dictations, with Copy on every row."],
+    meetings: ["Hello's Notetaker: the transcript of one meeting, with an ask box.", "Notetaker: search your meetings, read who said what, and ask about any meeting."],
+    insights: ["Hello's Insights page with stats and a streak calendar.", "Insights: words, speed, your streak and the apps you use."],
     transforms: ["Hello's Transforms page with nine rewrite shortcuts.", "Transforms: nine shortcuts that rewrite selected text in any app."],
-    history: ["Hello's History page listing past dictations.", "History: every dictation, searchable and easy to copy."],
+    history: ["Hello's History: one dictation, with the final text and what was said.", "History: every dictation, searchable and easy to copy."],
   };
   const shotTabs = $$('[role="tab"][data-shot]');
   if (shotImg && shotTabs.length) {

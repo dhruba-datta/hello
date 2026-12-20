@@ -2,9 +2,9 @@ use crate::desktop_ui::{rgb, rgba};
 use gpui::{AnyElement, Context, FontWeight, IntoElement, div, prelude::*, px, relative};
 
 use crate::desktop_ui::{
-    ACCENT, CANVAS, DANGER_BORDER, DANGER_SURFACE, FAINT, LINE, MUTED, NEGATIVE, ON_ACCENT,
+    ACCENT, CANVAS, DANGER_BORDER, DANGER_SURFACE, FAINT, Glyph, LINE, MUTED, NEGATIVE, ON_ACCENT,
     PANEL_RADIUS, SIDEBAR, SURFACE, SURFACE_HOVER, SURFACE_SELECTED, TEXT, TEXT_SOFT,
-    compact_button, error_message, tone,
+    compact_button, error_message, glyph, icon_label, tone,
 };
 use crate::transcription_models::{
     ModelChoice, ModelDefinition, TranscriptionModelId, TranscriptionSelection, language_name,
@@ -196,11 +196,15 @@ pub(crate) fn render_transcription_picker<T: TranscriptionPickerDelegate>(
                 },
                 |actions, confirming| {
                     actions.child(
-                        card_button(if confirming {
-                            format!("Delete {}?", definition.size_label())
-                        } else {
-                            "Delete".into()
-                        })
+                        card_button(
+                            Glyph::Trash,
+                            if confirming { NEGATIVE } else { TEXT_SOFT },
+                            if confirming {
+                                format!("Delete {}?", definition.size_label())
+                            } else {
+                                "Delete".into()
+                            },
+                        )
                         .id(("transcription-model-delete", index))
                         .when(confirming, |button| {
                             button
@@ -216,7 +220,14 @@ pub(crate) fn render_transcription_picker<T: TranscriptionPickerDelegate>(
                     )
                 },
             )
-            .when_some(action, |actions, action| actions.child(card_button(action)));
+            .when_some(action, |actions, action| {
+                let icon = match action {
+                    "Download" => Glyph::Download,
+                    "Use" => Glyph::Check,
+                    _ => Glyph::Close,
+                };
+                actions.child(card_button(icon, TEXT_SOFT, action))
+            });
         div()
             .id(("transcription-model", index))
             .w_full()
@@ -359,7 +370,7 @@ pub(crate) fn render_transcription_picker<T: TranscriptionPickerDelegate>(
                                 .child("Local transcription"),
                         )
                         .child(
-                            compact_button("×")
+                            compact_button(glyph(Glyph::Close, 13.0, MUTED))
                                 .id("close-transcription-picker")
                                 .size(px(28.0))
                                 .px_0()
@@ -432,11 +443,11 @@ pub(crate) fn render_transcription_picker<T: TranscriptionPickerDelegate>(
         .into_any_element()
 }
 
-fn card_button(label: impl Into<gpui::SharedString>) -> gpui::Div {
+fn card_button(icon: Glyph, color: u32, label: impl Into<gpui::SharedString>) -> gpui::Div {
     crate::desktop_ui::canvas_button()
         .h(px(26.0))
         .px(px(10.0))
-        .child(label.into())
+        .child(icon_label(icon, color, label.into()))
 }
 
 fn model_metric(label: impl IntoElement, value: impl IntoElement) -> gpui::Div {

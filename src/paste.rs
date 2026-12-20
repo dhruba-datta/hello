@@ -263,11 +263,7 @@ impl Paster {
         };
         write_clipboard_text(&self.clipboard, text)?;
         tracing::info!("Universal Control is in front; the dictation stays on the clipboard");
-        crate::notice::show(
-            crate::desktop_ui::Glyph::Copy,
-            "Your dictation is on the clipboard",
-            "No app on this Mac was ready for it. Click where you want the text, here or on your other Mac, then press \u{2318}V.",
-        );
+        explain_clipboard();
         Ok(())
     }
 
@@ -390,10 +386,10 @@ impl Paster {
                             tail_chars = tail.chars().count(),
                             "the field did not change after the paste"
                         );
-                        crate::notice::show(
+                        crate::notice::show_important(
                             crate::desktop_ui::Glyph::Copy,
                             "Couldn't paste here",
-                            "Your dictation is on the clipboard. Press \u{2318}V to paste it.",
+                            "It's on the clipboard. Press \u{2318}V to paste it",
                         );
                         return;
                     }
@@ -880,6 +876,14 @@ fn replace_character(text: &str, index: usize, replacement: impl Iterator<Item =
     output.extend(replacement);
     output.push_str(&text[index + character_length..]);
     output
+}
+
+pub(crate) fn explain_clipboard() {
+    crate::notice::show_important(
+        crate::desktop_ui::Glyph::Copy,
+        "Your dictation is on the clipboard",
+        "Click where you want the text, then press \u{2318}V",
+    );
 }
 
 #[cfg(test)]

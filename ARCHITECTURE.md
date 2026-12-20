@@ -20,14 +20,14 @@ recording indicator). Read this before changing behaviour.
 
 | Area | Modules |
 |------|---------|
-| App shell | `main` (CLI, previews, startup), `app_window` (window, pages, Settings sheet), `desktop_ui` (colours, controls, icons), `status_item`, `login_item`, `onboarding`, `permission_guide` + `native/permission_guide.m`, `notice`, `relaunch`, `sparkle`, `ui_watchdog`, `window_key_fix`, `window_zoom`, `settings_search`, `instance` |
+| App shell | `main` (CLI, previews, startup), `app_window` (window, pages, Settings sheet), `desktop_ui` (colours, controls, icons), `status_item`, `login_item`, `onboarding`, `permission_guide` + `native/permission_guide.m`, `notice` + `notice_pill` (short messages under the menu bar), `popup_window` (shared by small floating windows), `relaunch`, `sparkle`, `ui_watchdog`, `window_key_fix`, `window_zoom`, `settings_search`, `instance` |
 | Settings | `app_settings` (persisted settings and runtime switches), `app_paths`, `config` |
 | Audio and shortcuts | `audio`, `dictation_audio`, `suppression` (event tap and shortcut state machine), `keyboard`, `shortcut_clashes`, `universal_control` (which Mac the pointer is on), `recording_environment`, `microphone_activity` |
 | Dictation pipeline | `recognition` (listener), `dictation` (capture and resampling), `parakeet` (model runtime, language routing, Bangla + English mixing, text pipeline), `transcription*` (catalog, downloads, service), `gguf_session`, `apple_speech`, `moonshine` |
 | Text | `smart_editing`, `polish` (on-device AI polish), `polish_ahead` (polishing while the owner still speaks), `transforms`, `dictionary`, `corrections` (learning from fixes), `dictation_processor` (Modes), `text_replacements`, `spoken_text`, `paste`, `context`, `accessibility` |
 | Indicator | `dictation_indicator` + `dictation_indicator.metal` (Rust and Metal uniform layouts must match), `hands_free_buttons` |
 | Typing suggestions | `typing`, `typing_model`, `typing_overlay` |
-| Notetaker | `meeting`, `meeting_watcher`, `meeting_detection`, `meeting_live`, `meeting_echo` (call audio heard by the microphone), `meeting_context`, `meeting_summary`, `calendar`, `speakers` |
+| Notetaker | `meeting`, `meeting_watcher`, `meeting_detection`, `meeting_offer` (the card that offers to take notes), `meeting_live`, `meeting_echo` (call audio heard by the microphone), `meeting_context`, `meeting_summary`, `calendar`, `speakers` |
 | Voice Commands | `commands`, `command_grammar`, `personal_commands` + `sdk/commands` (TypeScript kit, run with Bun) |
 | History and stats | `history`, `events`, `language_samples`, `application_catalog`, `desktop_activity` |
 | Other apps | `mcp` (read-only MCP server, `Hello mcp`), `local_api` |

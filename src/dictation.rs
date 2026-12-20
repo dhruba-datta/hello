@@ -355,11 +355,10 @@ pub fn warn_if_silent(clip: &DictationClip) {
         return;
     }
     *last = Some(std::time::Instant::now());
-    crate::notice::show(
+    crate::notice::show_important(
         crate::desktop_ui::Glyph::Mic,
         "Hello heard no sound",
-        "Check that your microphone is on and connected, and that Hello is allowed in \
-         System Settings \u{2192} Privacy & Security \u{2192} Microphone.",
+        "Check your microphone and its permission in System Settings",
     );
 }
 

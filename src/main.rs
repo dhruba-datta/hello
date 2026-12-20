@@ -67,6 +67,8 @@ mod meeting_context;
 #[cfg(target_os = "macos")]
 mod meeting_detection;
 mod meeting_echo;
+#[cfg(target_os = "macos")]
+mod meeting_offer;
 mod meeting_summary;
 #[cfg(target_os = "macos")]
 mod meeting_watcher;
@@ -76,6 +78,8 @@ mod moonshine;
 #[cfg(all(target_os = "macos", debug_assertions))]
 mod moonshine_lab;
 mod notice;
+#[cfg(target_os = "macos")]
+mod notice_pill;
 #[cfg(target_os = "macos")]
 mod onboarding;
 #[cfg(target_os = "macos")]
@@ -90,6 +94,8 @@ mod personal_commands;
 mod polish;
 #[cfg(target_os = "macos")]
 mod polish_ahead;
+#[cfg(target_os = "macos")]
+mod popup_window;
 #[cfg(target_os = "macos")]
 mod recognition;
 #[cfg(target_os = "macos")]
@@ -343,6 +349,7 @@ enum DevToggle {
 enum AppPreviewTarget {
     DictationHud,
     MeetingOffer,
+    Notice,
     HudLab,
     Onboarding,
     Settings,
@@ -481,6 +488,9 @@ fn main() -> Result<()> {
                     meeting_watcher::Launch::MeetingOfferPreview,
                 );
             }
+            if matches!(target, AppPreviewTarget::Notice) {
+                return meeting_watcher::run(&SHUTDOWN, meeting_watcher::Launch::NoticePreview);
+            }
             if !transcription_models::LANGUAGES
                 .iter()
                 .any(|(code, _)| *code == language)
@@ -509,7 +519,9 @@ fn main() -> Result<()> {
                 AppPreviewTarget::Meetings => developer_control::DeveloperPane::Meetings,
                 AppPreviewTarget::Activity => developer_control::DeveloperPane::Activity,
                 AppPreviewTarget::History => developer_control::DeveloperPane::History,
-                AppPreviewTarget::DictationHud | AppPreviewTarget::MeetingOffer => unreachable!(),
+                AppPreviewTarget::DictationHud
+                | AppPreviewTarget::MeetingOffer
+                | AppPreviewTarget::Notice => unreachable!(),
             };
             let model_state = match model_state {
                 AppPreviewModelState::Actual => app_window::PreviewModelState::Actual,

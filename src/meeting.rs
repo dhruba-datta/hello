@@ -508,10 +508,10 @@ pub fn record(
 
         write_transcript(&meeting_dir, &mut manifest, &transcription_selection)?;
         if broke_off.is_some() {
-            crate::notice::show(
+            crate::notice::show_important(
                 crate::desktop_ui::Glyph::Mic,
                 "The meeting recording stopped early",
-                "The transcript goes up to that moment.",
+                "The transcript goes up to that moment",
             );
         }
         println!("Saved meeting {}", meeting_dir.display());
@@ -1788,6 +1788,15 @@ fn set_owner_only(path: &Path, directory: bool) -> Result<()> {
         fs::Permissions::from_mode(if directory { 0o700 } else { 0o600 }),
     )?;
     Ok(())
+}
+
+/// A new meeting was asked for while the last one is still being written.
+pub(crate) fn explain_not_recording_yet() {
+    crate::notice::show_important(
+        crate::desktop_ui::Glyph::Clock,
+        "This meeting isn't being recorded yet",
+        "Hello is finishing the last one. Start again in a moment",
+    );
 }
 
 #[cfg(test)]

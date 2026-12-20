@@ -102,7 +102,7 @@ pub fn explain() {
     crate::notice::show(
         crate::desktop_ui::Glyph::Cursor,
         "Your mouse is on your other Mac",
-        "Click once on that Mac, then dictate. Your keyboard moves there when you click.",
+        "Click there once, then dictate",
     );
 }
 

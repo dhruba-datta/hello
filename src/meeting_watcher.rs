@@ -7,12 +7,10 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use crate::desktop_ui::rgb;
 use color_eyre::eyre::{Result, eyre};
 use gpui::{
-    App, Application, Bounds, Context, IntoElement, KeyBinding, Menu, MenuItem, Render, Rgba,
-    SystemMenuType, Timer, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle,
-    WindowKind, WindowOptions, div, point, prelude::*, px, size,
+    App, Application, Context, KeyBinding, Menu, MenuItem, Render, SystemMenuType, Timer,
+    WindowHandle,
 };
 
 use crate::app_settings::AppSettings;
@@ -34,17 +32,6 @@ const CALL_ENDED_AFTER: Duration = Duration::from_secs(20);
 /// How often call windows are looked at while no meeting records, and while one does.
 const CALL_WINDOW_CHECK: Duration = Duration::from_secs(2);
 const CALL_WINDOW_RECHECK: Duration = Duration::from_secs(5);
-/// How long the "take notes" offer stays on screen.
-const OFFER_DURATION: Duration = Duration::from_secs(30);
-const WINDOW_WIDTH: f32 = 344.0;
-const OFFER_WIDTH: f32 = 548.0;
-const OFFER_HEIGHT: f32 = 60.0;
-/// Room under the bar for the dictation indicator (64 pt window, 14 pt above the Dock).
-const OFFER_BOTTOM_GAP: f32 = 84.0;
-const WINDOW_MARGIN: f32 = 18.0;
-const NOTICE_HEIGHT: f32 = 98.0;
-/// How long a notice stays on screen.
-const NOTICE_DURATION: Duration = Duration::from_secs(8);
 /// How long the shortcut must be held, unheard, before Hello says secure input blocks it.
 const SECURE_INPUT_HOLD: Duration = Duration::from_millis(600);
 /// The secure input notice shows at most this often.
@@ -54,7 +41,6 @@ const STUCK_KEY_CHECK_DELAY: Duration = Duration::from_millis(400);
 
 enum ControllerCommand {
     Record(MeetingCandidate),
-    Dismiss,
     Stop,
 }
 
@@ -119,7 +105,7 @@ impl MeetingUi {
     /// attempted against any already-open window.
     fn show_meeting_window(
         &self,
-        offer: Option<WindowHandle<MeetingOffer>>,
+        offer: Option<WindowHandle<crate::meeting_offer::MeetingOffer>>,
         open_failure: &'static str,
         cx: &mut App,
         update: impl FnOnce(&mut AppWindow, &mut Context<AppWindow>),
@@ -180,6 +166,8 @@ pub enum Launch {
     MeetingWatch { offer_preview: bool },
     /// The "Meeting detected" notice, shown at once (`preview meeting-offer`).
     MeetingOfferPreview,
+    /// The notice pill with sample messages, one after another (`preview notice`).
+    NoticePreview,
     /// One isolated, deterministic UI preview without app services.
     Shell(crate::app_window::AppWindowPreview),
 }
@@ -197,12 +185,14 @@ pub fn run(shutdown: &'static AtomicBool, launch: Launch) -> Result<()> {
     if objc2::MainThreadMarker::new().is_none() {
         return Err(eyre!("desktop startup requires the main thread"));
     }
+    let notice_preview = matches!(launch, Launch::NoticePreview);
     let (listener, dictation_preview, preview, shell_preview) = match launch {
         Launch::App(listener) => (Some(listener), false, false, None),
         Launch::DictationHudPreview => (None, true, false, None),
         #[cfg(debug_assertions)]
         Launch::MeetingWatch { offer_preview } => (None, false, offer_preview, None),
         Launch::MeetingOfferPreview => (None, false, true, None),
+        Launch::NoticePreview => (None, false, false, None),
         Launch::Shell(shell_preview) => (None, false, false, Some(shell_preview)),
     };
     shutdown.store(false, Ordering::Relaxed);
@@ -308,8 +298,14 @@ pub fn run(shutdown: &'static AtomicBool, launch: Launch) -> Result<()> {
             }
         });
     }
-    let controller_worker =
-        (!shell_preview.is_some() && !dictation_preview && crate::MEETINGS_ENABLED).then(|| {
+    if notice_preview {
+        thread::spawn(crate::notice::show_samples);
+    }
+    let controller_worker = (!shell_preview.is_some()
+        && !dictation_preview
+        && !notice_preview
+        && crate::MEETINGS_ENABLED)
+        .then(|| {
             let controller_events = event_sender.clone();
             thread::spawn(move || {
                 if preview {
@@ -318,7 +314,7 @@ pub fn run(shutdown: &'static AtomicBool, launch: Launch) -> Result<()> {
                         title: "Weekly sync".into(),
                         source: MeetingSource::GoogleMeet,
                         app: None,
-                        window_app: None,
+                        window_app: Some("com.google.Chrome"),
                     }));
                 }
                 if let Err(error) = controller_loop(
@@ -471,8 +467,7 @@ pub fn run(shutdown: &'static AtomicBool, launch: Launch) -> Result<()> {
                 crate::notice::show(
                     crate::desktop_ui::Glyph::Power,
                     "Hello is still running",
-                    "Your shortcut keeps working. To quit Hello, open it again and choose \
-                     Quit Hello on the General page.",
+                    "To quit, open Hello and choose Quit Hello in General",
                 );
             }
         });
@@ -758,9 +753,8 @@ async fn drive_ui(
     indicator_enabled: bool,
     cx: &mut gpui::AsyncApp,
 ) {
-    let mut offer_window: Option<WindowHandle<MeetingOffer>> = None;
-    let mut offer_shown_at = Instant::now();
-    let mut notice_window: Option<(WindowHandle<NoticeWindow>, Instant)> = None;
+    let mut offer_window: Option<WindowHandle<crate::meeting_offer::MeetingOffer>> = None;
+    let mut notice_window: Option<WindowHandle<crate::notice_pill::NoticePill>> = None;
     let mut secure_input = SecureInputWatch::default();
     let mut secure_input_check_at = Instant::now();
     let mut stuck_key_check_at: Option<Instant> = None;
@@ -829,22 +823,11 @@ async fn drive_ui(
         }
         if let Some(notice) = crate::notice::take() {
             let _ = cx.update(|cx| {
-                close_window(notice_window.take().map(|(window, _)| window), cx);
-                notice_window = open_notice(notice, cx)
-                    .ok()
-                    .map(|window| (window, Instant::now()));
-            });
-        }
-        // The offer goes away on its own; Notetaker in the menu bar still starts notes.
-        if offer_window.is_some() && offer_shown_at.elapsed() >= OFFER_DURATION {
-            let _ = cx.update(|cx| close_window(offer_window.take(), cx));
-        }
-        if notice_window
-            .as_ref()
-            .is_some_and(|(_, shown)| shown.elapsed() >= NOTICE_DURATION)
-        {
-            let _ = cx.update(|cx| {
-                close_window(notice_window.take().map(|(window, _)| window), cx);
+                close_window(notice_window.take(), cx);
+                match crate::notice_pill::open(notice, cx) {
+                    Ok(window) => notice_window = Some(window),
+                    Err(error) => tracing::warn!(%error, "could not show a notice"),
+                }
             });
         }
         // Only the real app watches secure input; previews have no status item.
@@ -861,8 +844,7 @@ async fn drive_ui(
                 crate::notice::show(
                     crate::desktop_ui::Glyph::Keyboard,
                     "Hello can't hear its shortcut",
-                    "A password field or secure keyboard entry in another app is blocking it. \
-                     The shortcut works again when that app lets go of the keyboard.",
+                    "A password field or another app is blocking the keyboard",
                 );
             }
         }
@@ -1034,8 +1016,18 @@ async fn drive_ui(
             let result = cx.update(|cx| match event {
                 ControllerEvent::Offer(candidate) => {
                     close_window(offer_window.take(), cx);
-                    offer_window = open_offer(candidate, ui.commands.clone(), cx).ok();
-                    offer_shown_at = Instant::now();
+                    let commands = ui.commands.clone();
+                    let wanted = candidate.clone();
+                    let take_notes = move || {
+                        wanted.key == "preview"
+                            || commands
+                                .try_send(ControllerCommand::Record(wanted.clone()))
+                                .is_ok()
+                    };
+                    match crate::meeting_offer::open(&candidate, take_notes, cx) {
+                        Ok(window) => offer_window = Some(window),
+                        Err(error) => tracing::warn!(%error, "could not offer to take notes"),
+                    }
                 }
                 ControllerEvent::Starting => ui.show_meeting_window(
                     offer_window.take(),
@@ -1250,14 +1242,9 @@ fn controller_loop(
                         .as_ref()
                         .is_some_and(|active| active.stop.load(Ordering::Relaxed))
                     {
-                        crate::notice::show(
-                            crate::desktop_ui::Glyph::Clock,
-                            "Still writing the last meeting",
-                            "This meeting is not being recorded yet. Start again in a moment, when the last transcript is ready.",
-                        );
+                        crate::meeting::explain_not_recording_yet();
                     }
                 }
-                ControllerCommand::Dismiss => {}
             }
         }
 
@@ -1438,148 +1425,6 @@ fn menu_extras(settings: &AppSettings, microphones: Vec<String>) -> crate::statu
     }
 }
 
-fn popup_options(cx: &App, height: f32) -> WindowOptions {
-    let window_size = size(px(WINDOW_WIDTH), px(height));
-    let (display_id, bounds) = cx.primary_display().map_or_else(
-        || (None, Bounds::centered(None, window_size, cx)),
-        |display| {
-            let origin = display.bounds().top_right()
-                - point(px(WINDOW_WIDTH + WINDOW_MARGIN), px(-WINDOW_MARGIN));
-            (
-                Some(display.id()),
-                Bounds {
-                    origin,
-                    size: window_size,
-                },
-            )
-        },
-    );
-    WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
-        display_id,
-        titlebar: None,
-        window_background: WindowBackgroundAppearance::Transparent,
-        focus: false,
-        show: true,
-        kind: WindowKind::PopUp,
-        is_movable: false,
-        is_resizable: false,
-        is_minimizable: false,
-        ..Default::default()
-    }
-}
-
-/// Where the "take notes" bar sits: centred at the bottom of the main screen, just
-/// above the Dock and the dictation indicator, like the indicator's own pop-ups.
-fn offer_options(cx: &App) -> WindowOptions {
-    let window_size = size(px(OFFER_WIDTH), px(OFFER_HEIGHT));
-    // Space the Dock takes at the bottom, from the main screen's visible frame.
-    let dock = objc2::MainThreadMarker::new()
-        .and_then(|mtm| objc2_app_kit::NSScreen::screens(mtm).iter().next())
-        .map_or(0.0, |screen| {
-            (screen.visibleFrame().origin.y - screen.frame().origin.y).max(0.0) as f32
-        });
-    let (display_id, bounds) = cx.primary_display().map_or_else(
-        || (None, Bounds::centered(None, window_size, cx)),
-        |display| {
-            let screen = display.bounds();
-            let origin = point(
-                screen.origin.x + (screen.size.width - px(OFFER_WIDTH)) / 2.0,
-                screen.origin.y + screen.size.height - px(dock + OFFER_BOTTOM_GAP + OFFER_HEIGHT),
-            );
-            (
-                Some(display.id()),
-                Bounds {
-                    origin,
-                    size: window_size,
-                },
-            )
-        },
-    );
-    WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
-        display_id,
-        ..popup_options(cx, OFFER_HEIGHT)
-    }
-}
-
-fn open_offer(
-    candidate: MeetingCandidate,
-    commands: SyncSender<ControllerCommand>,
-    cx: &mut App,
-) -> gpui::Result<WindowHandle<MeetingOffer>> {
-    cx.open_window(offer_options(cx), |_, cx| {
-        cx.new(|_| MeetingOffer {
-            candidate,
-            commands,
-        })
-    })
-}
-
-fn open_notice(
-    notice: crate::notice::Notice,
-    cx: &mut App,
-) -> gpui::Result<WindowHandle<NoticeWindow>> {
-    cx.open_window(popup_options(cx, NOTICE_HEIGHT), |_, cx| {
-        cx.new(|_| NoticeWindow { notice })
-    })
-}
-
-/// A short message at the top right of the screen; see `notice.rs`.
-struct NoticeWindow {
-    notice: crate::notice::Notice,
-}
-
-impl Render for NoticeWindow {
-    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        use crate::desktop_ui::{TINT_ORANGE, glyph_badge};
-        crate::desktop_ui::apply_theme(crate::app_settings::color_theme(), window.appearance());
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .gap_3()
-            .p(px(14.0))
-            .bg(rgb(0x1f1f22))
-            .border_1()
-            .border_color(rgb(0x34343b))
-            .rounded(px(16.0))
-            .shadow_lg()
-            .child(
-                div()
-                    .flex()
-                    .items_start()
-                    .gap_3()
-                    .child(glyph_badge(self.notice.icon, 36.0, TINT_ORANGE))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .flex()
-                            .flex_col()
-                            .gap(px(3.0))
-                            .child(
-                                div()
-                                    .text_size(px(13.5))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(rgb(0xf5f5f7))
-                                    .child(self.notice.title),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.5))
-                                    .line_height(px(16.0))
-                                    .text_color(rgb(0x98989d))
-                                    .child(self.notice.body.clone()),
-                            ),
-                    )
-                    .child(secondary_button("dismiss-notice", "OK", |window| {
-                        window.remove_window();
-                    })),
-            )
-    }
-}
-
 /// ⌘Q always leaves Hello running. With both icons hidden nothing on screen
 /// shows that, so a notice says so. A failed menu bar install keeps the Dock
 /// icon on, which is sign enough.
@@ -1629,149 +1474,6 @@ fn update_app_window(
     if let Some(window) = app_window.borrow().as_ref().copied() {
         window.update(cx, |window, _, cx| update(window, cx)).ok();
     }
-}
-
-struct MeetingOffer {
-    candidate: MeetingCandidate,
-    commands: SyncSender<ControllerCommand>,
-}
-
-impl Render for MeetingOffer {
-    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        use crate::desktop_ui::Glyph;
-        crate::desktop_ui::apply_theme(crate::app_settings::color_theme(), window.appearance());
-        let close = self.commands.clone();
-        let record = self.commands.clone();
-        let candidate = self.candidate.clone();
-        let is_preview = candidate.key == "preview";
-        let platform = self.candidate.source.label();
-        let heading = if self.candidate.title == platform
-            || self.candidate.title.starts_with(&format!("{platform} "))
-        {
-            self.candidate.title.clone()
-        } else {
-            format!("{platform} · {}", self.candidate.title)
-        };
-        // One opaque bar: what was found and the two choices, like the dictation pill.
-        div()
-            .size_full()
-            .flex()
-            .items_center()
-            .gap(px(12.0))
-            .pl(px(12.0))
-            .pr(px(10.0))
-            .bg(rgb(0x1f1f22))
-            .border_1()
-            .border_color(rgb(0x34343b))
-            .rounded_full()
-            .shadow_lg()
-            .child(
-                div()
-                    .size(px(36.0))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .bg(rgb(0x2c2c31))
-                    .child(crate::desktop_ui::glyph(Glyph::People, 17.0, 0xd1d1d6)),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .overflow_x_hidden()
-                            .truncate()
-                            .text_size(px(13.5))
-                            .line_height(px(18.0))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(rgb(0xf5f5f7))
-                            .child(heading),
-                    )
-                    .child(
-                        div()
-                            .overflow_x_hidden()
-                            .truncate()
-                            .text_size(px(11.5))
-                            .line_height(px(15.0))
-                            .text_color(rgb(0xa1a1a6))
-                            .child("Notes stay on this Mac. Let others know you're recording."),
-                    ),
-            )
-            .child(primary_button("record", "Take notes", move |window| {
-                let command = if is_preview {
-                    ControllerCommand::Dismiss
-                } else {
-                    ControllerCommand::Record(candidate.clone())
-                };
-                if record.try_send(command).is_ok() {
-                    window.remove_window();
-                }
-            }))
-            .child(
-                div()
-                    .id("close-offer")
-                    .size(px(24.0))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .hover(|style| style.bg(rgb(0x2c2c31)))
-                    .child(crate::desktop_ui::glyph(Glyph::Close, 11.0, 0x98989d))
-                    .on_click(move |_, window, _| {
-                        if close.try_send(ControllerCommand::Dismiss).is_ok() {
-                            window.remove_window();
-                        }
-                    }),
-            )
-    }
-}
-
-fn primary_button(
-    id: &'static str,
-    label: &'static str,
-    on_click: impl Fn(&mut Window) + 'static,
-) -> impl IntoElement {
-    button(id, label, rgb(0x0a84ff), rgb(0xffffff), on_click)
-}
-
-fn secondary_button(
-    id: &'static str,
-    label: &'static str,
-    on_click: impl Fn(&mut Window) + 'static,
-) -> impl IntoElement {
-    button(id, label, rgb(0x2c2c31), rgb(0xd1d1d6), on_click)
-}
-
-fn button(
-    id: &'static str,
-    label: &'static str,
-    background: Rgba,
-    foreground: Rgba,
-    on_click: impl Fn(&mut Window) + 'static,
-) -> impl IntoElement {
-    div()
-        .id(id)
-        .h(px(30.0))
-        .min_w(px(84.0))
-        .px(px(14.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded_full()
-        .bg(background)
-        .text_size(px(12.0))
-        .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(foreground)
-        .hover(|style| style.opacity(0.88))
-        .active(|style| style.opacity(0.8))
-        .child(label)
-        .on_click(move |_, window, _| on_click(window))
 }
 
 #[cfg(debug_assertions)]

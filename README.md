@@ -33,7 +33,7 @@ Metal, so dictation is fast and works offline.
 ## Screenshots
 
 <p align="center">
-  <img src="docs/screenshots/home.png" width="49%" alt="Home: recent dictations and stats" />
+  <img src="docs/screenshots/home.png" width="49%" alt="Home: meeting notes and recent dictations" />
   <img src="docs/screenshots/meetings.png" width="49%" alt="Notetaker: a meeting transcript with speakers" />
 </p>
 <p align="center">
@@ -180,8 +180,8 @@ Say commands such as "open Safari". Uses a small local model. You can write your
 in TypeScript; they run with [Bun](https://bun.sh).
 
 ### Personal touches
-- **Home:** a greeting, today's words, speaking speed, time saved and your newest dictations.
-- **Insights:** words dictated, speaking speed, time saved compared with typing, a streak
+- **Home:** a greeting, your meetings and your newest dictations.
+- **Insights:** words dictated, speaking speed compared with typing, a streak
   calendar, a 14-day chart, the apps and kinds of apps you dictate in, and how much you say in
   Bangla and English.
 - **Appearance:** Light, Dark or Auto (follows macOS). The recording indicator comes in 17
@@ -230,12 +230,13 @@ or Settings → Account. Updates are signed (Ed25519) and verified before they i
 
 ## Using Hello
 
-The sidebar holds your pages. Settings (bottom of the sidebar, or ⌘,) open as a sheet over
-the page you are on.
+The sidebar holds your pages, in groups. Your profile, Help and Settings are at the bottom.
+Settings (or ⌘,) open as a sheet over the page you are on. A meeting, dictation or mode opens
+on its own page; Back or Esc returns to the list.
 
 | Where | What you can do |
 |-------|-----------------|
-| **Home** | Today's numbers and your newest dictations |
+| **Home** | Your meetings and your newest dictations |
 | **Notetaker** | Meeting detection, calendar, speaker recognition, and all meeting notes |
 | **Insights** | Your dictation stats, streaks, apps and languages |
 | **Dictionary** | Words Hello should know, "often heard as" corrections, learned words |

@@ -12,6 +12,27 @@ use crate::app_settings::AppSettings;
 use crate::transcription_models::{MODELS, ModelDefinition, TranscriptionModelId, language_name};
 use crate::transcription_preparation::PreparationStatus;
 
+/// The menu's icons, by their names in macOS.
+mod icons {
+    pub const TAKE_NOTES: &str = "square.and.pencil";
+    pub const STOP: &str = "stop.circle";
+    pub const PAST_NOTES: &str = "clock.arrow.circlepath";
+    pub const PASTE: &str = "doc.on.clipboard";
+    pub const LANGUAGES: &str = "globe";
+    pub const MICROPHONE: &str = "mic";
+    pub const SHORTCUTS: &str = "keyboard";
+    pub const SETTINGS: &str = "gearshape";
+    pub const MODEL: &str = "waveform";
+    pub const UPDATES: &str = "arrow.down.circle";
+    pub const QUIT: &str = "power";
+
+    #[cfg(test)]
+    pub const ALL: [&str; 11] = [
+        TAKE_NOTES, STOP, PAST_NOTES, PASTE, LANGUAGES, MICROPHONE, SHORTCUTS, SETTINGS, MODEL,
+        UPDATES, QUIT,
+    ];
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StatusItemAction {
     ToggleMeetingNotes,
@@ -159,20 +180,24 @@ pub fn install() -> Result<Receiver<StatusItemAction>> {
         sel!(toggleMeetingNotes:),
         mtm,
     );
-    let notes_menu = add_submenu(&menu, "Past Notes", mtm);
+    set_icon(&meeting_item, icons::TAKE_NOTES);
+    let notes_menu = add_submenu(&menu, "Past Notes", icons::PAST_NOTES, mtm);
     menu.addItem(&NSMenuItem::separatorItem(mtm));
-    add_item(
+    let paste_item = add_item(
         &menu,
         &target,
         "Paste Last Dictation",
         sel!(pasteLast:),
         mtm,
     );
+    set_icon(&paste_item, icons::PASTE);
     menu.addItem(&NSMenuItem::separatorItem(mtm));
-    let languages_menu = add_submenu(&menu, "Languages", mtm);
-    let microphones_menu = add_submenu(&menu, "Microphone", mtm);
-    add_item(&menu, &target, "Shortcuts…", sel!(openShortcuts:), mtm);
-    add_item(&menu, &target, "Settings…", sel!(openSettings:), mtm);
+    let languages_menu = add_submenu(&menu, "Languages", icons::LANGUAGES, mtm);
+    let microphones_menu = add_submenu(&menu, "Microphone", icons::MICROPHONE, mtm);
+    let shortcuts_item = add_item(&menu, &target, "Shortcuts…", sel!(openShortcuts:), mtm);
+    set_icon(&shortcuts_item, icons::SHORTCUTS);
+    let settings_item = add_item(&menu, &target, "Settings…", sel!(openSettings:), mtm);
+    set_icon(&settings_item, icons::SETTINGS);
     let models = NSMenu::initWithTitle(
         NSMenu::alloc(mtm),
         &NSString::from_str("Transcription Model"),
@@ -186,6 +211,7 @@ pub fn install() -> Result<Receiver<StatusItemAction>> {
             &NSString::new(),
         )
     };
+    set_icon(&heading, icons::MODEL);
     heading.setSubmenu(Some(&models));
     menu.addItem(&heading);
     let model_items = MODELS
@@ -231,16 +257,18 @@ pub fn install() -> Result<Receiver<StatusItemAction>> {
     menu.addItem(&NSMenuItem::separatorItem(mtm));
     // Hidden when updates are turned off; see `sparkle::updates_managed`.
     if !crate::sparkle::updates_managed() {
-        add_item(
+        let updates_item = add_item(
             &menu,
             &target,
             "Check for Updates…",
             sel!(checkForUpdates:),
             mtm,
         );
+        set_icon(&updates_item, icons::UPDATES);
         menu.addItem(&NSMenuItem::separatorItem(mtm));
     }
-    add_item(&menu, &target, "Quit Hello", sel!(quit:), mtm);
+    let quit_item = add_item(&menu, &target, "Quit Hello", sel!(quit:), mtm);
+    set_icon(&quit_item, icons::QUIT);
 
     let item = NSStatusBar::systemStatusBar().statusItemWithLength(-2.0);
     let button = item
@@ -298,7 +326,21 @@ fn add_item(
     item
 }
 
-fn add_submenu(menu: &NSMenu, title: &str, mtm: MainThreadMarker) -> Retained<NSMenu> {
+/// Puts one of macOS's own symbols in front of a menu item.
+fn set_icon(item: &NSMenuItem, symbol: &str) {
+    let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(
+        &NSString::from_str(symbol),
+        None,
+    );
+    item.setImage(image.as_deref());
+}
+
+fn add_submenu(
+    menu: &NSMenu,
+    title: &str,
+    symbol: &str,
+    mtm: MainThreadMarker,
+) -> Retained<NSMenu> {
     let submenu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(title));
     submenu.setAutoenablesItems(false);
     let heading = unsafe {
@@ -309,6 +351,7 @@ fn add_submenu(menu: &NSMenu, title: &str, mtm: MainThreadMarker) -> Retained<NS
             &NSString::new(),
         )
     };
+    set_icon(&heading, symbol);
     heading.setSubmenu(Some(&submenu));
     menu.addItem(&heading);
     submenu
@@ -352,6 +395,14 @@ pub fn update_extras(extras: MenuExtras) {
             } else {
                 "Take Meeting Notes"
             }));
+        set_icon(
+            &controller.meeting_item,
+            if extras.recording {
+                icons::STOP
+            } else {
+                icons::TAKE_NOTES
+            },
+        );
         controller.meeting_item.setEnabled(!extras.busy);
 
         controller.notes_menu.removeAllItems();
@@ -553,6 +604,17 @@ pub fn update_transcription(settings: &AppSettings, status: &PreparationStatus) 
 mod tests {
     use super::*;
     use crate::transcription_models::TranscriptionSelection;
+
+    #[test]
+    fn every_menu_icon_exists_in_macos() {
+        for symbol in icons::ALL {
+            let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(
+                &NSString::from_str(symbol),
+                None,
+            );
+            assert!(image.is_some(), "{symbol}");
+        }
+    }
 
     #[test]
     fn model_menu_only_lists_downloaded_models_with_their_remembered_language() {

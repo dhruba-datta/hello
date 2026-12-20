@@ -35,17 +35,18 @@ use crate::desktop_transcription_picker::{
 use crate::desktop_ui::{
     ACCENT, ACCENT_SOFT, ACCENT_SURFACE, CANVAS, CONTROL_HEIGHT, DANGER_BORDER, DANGER_SURFACE,
     FAINT, Glyph, LINE, MUTED, NEGATIVE, NavigationIcon, ON_ACCENT, PANE_CONTENT_WIDTH,
-    PANE_LIST_WIDTH, PANEL_RADIUS, POPOVER, POSITIVE, POSITIVE_SURFACE, SECTION_GAP, SIDEBAR_WIDTH,
-    SURFACE, SURFACE_HOVER, SURFACE_SELECTED, TEXT, TEXT_SOFT, TINT_BLUE, TINT_GRAY, TINT_GREEN,
-    TINT_INDIGO, TINT_ORANGE, TINT_PINK, TINT_PURPLE, TINT_TEAL, canvas_button, chip,
-    compact_button, compact_header_plus_button, compact_panel, compact_panel_header,
-    compact_plus_button, disclosure_button, empty_message, error_message, glyph, glyph_badge,
-    glyph_button, group_heading, header_button, hotkey_keycaps, icon_chip, list_row,
-    listener_status, mix_color, navigation_item, pane_body, pane_content, pane_header,
-    pane_header_with_action, pane_header_with_subtitle, pane_list, panel_title, section_label,
-    segmented_control, segmented_item, settings_copy, settings_panel, settings_row,
-    settings_section_label, sidebar_frame, sliding_segmented_control, sliding_segmented_item,
-    tinted, toggle, tone, window_frame,
+    PANE_LIST_WIDTH, PANEL_RADIUS, POPOVER, POSITIVE, POSITIVE_SURFACE, SECTION_GAP,
+    SIDEBAR_PANEL_WIDTH, SIDEBAR_WIDTH, SURFACE, SURFACE_HOVER, SURFACE_SELECTED, TEXT, TEXT_SOFT,
+    TINT_BLUE, TINT_GRAY, TINT_GREEN, TINT_INDIGO, TINT_ORANGE, TINT_PINK, TINT_PURPLE, TINT_TEAL,
+    canvas_button, chip, compact_button, compact_header_plus_button, compact_panel,
+    compact_panel_header, compact_plus_button, disclosure_button, empty_message, error_message,
+    glyph, glyph_badge, glyph_button, group_heading, header_button, hint, hotkey_keycaps,
+    icon_chip, icon_label, list_row, listener_status, menu_item, mix_color, navigation_item,
+    page_row, pane_body, pane_content, pane_header, pane_header_with_action,
+    pane_header_with_subtitle, pane_list, panel_title, round_row, section_label, segmented_control,
+    segmented_item, settings_copy, settings_panel, settings_row, settings_section_label,
+    sidebar_frame, sidebar_icon_button, sliding_segmented_control, sliding_segmented_item, tinted,
+    toggle, tone, window_frame,
 };
 use crate::developer_control::DeveloperPane;
 use crate::dictation_indicator::{DictationIndicatorEvent, DictationIndicatorSender, HudTuning};
@@ -76,7 +77,8 @@ use crate::transcription_preparation::{PreparationStatus, TranscriptionPreparati
 const WINDOW_WIDTH: f32 = 1040.0;
 const WINDOW_HEIGHT: f32 = 700.0;
 const MINIMUM_WIDTH: f32 = 860.0;
-const MINIMUM_HEIGHT: f32 = 560.0;
+/// Low enough for a small screen, high enough for the whole sidebar.
+const MINIMUM_HEIGHT: f32 = 620.0;
 const HOTKEY_MIN_WIDTH: f32 = 148.0;
 const HOTKEY_SIDE_SELECTOR_WIDTH: f32 = 116.0;
 const PERMISSION_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
@@ -101,7 +103,7 @@ fn sidebar_update_button(
             .font_weight(FontWeight::SEMIBOLD)
             .cursor_pointer()
             .hover(|button| button.bg(mix_color(rgb(ACCENT), rgb(TEXT), 0.12)))
-            .child("Update")
+            .child(icon_label(Glyph::Download, ON_ACCENT, "Update"))
             .on_click(move |_, window, cx| {
                 if !preview {
                     window.dispatch_action(Box::new(CheckForUpdates), cx);
@@ -127,7 +129,14 @@ fn about_update_button(
         UpdateStatus::UpdateAvailable => "Install update",
         UpdateStatus::Idle | UpdateStatus::Unavailable => "Check for Updates",
     };
-    let button = compact_button(label)
+    let available = status == UpdateStatus::UpdateAvailable;
+    let icon = match status {
+        UpdateStatus::UpdateAvailable => Glyph::Download,
+        UpdateStatus::UpToDate => Glyph::Check,
+        _ => Glyph::Redo,
+    };
+    let color = if available { ON_ACCENT } else { TEXT_SOFT };
+    let button = compact_button(icon_label(icon, color, label))
         .id("check-for-updates-about")
         .bg(tone(SURFACE_HOVER))
         .cursor_pointer()
@@ -137,7 +146,7 @@ fn about_update_button(
                 window.refresh();
             }
         });
-    Some(if status == UpdateStatus::UpdateAvailable {
+    Some(if available {
         button.bg(rgb(ACCENT)).text_color(rgb(ON_ACCENT))
     } else {
         button
@@ -528,8 +537,14 @@ pub fn open_preview(
 #[allow(clippy::too_many_arguments)]
 /// Height of the strip at the top of the window that acts as the title bar.
 const TITLE_BAR_HEIGHT: f32 = 28.0;
-/// The strip above the page panel: the show-sidebar button and the avatar.
-const TOP_BAR_HEIGHT: f32 = 36.0;
+/// Space above a page. Its buttons stay below the title bar strip.
+const PAGE_TOP: f32 = 12.0;
+/// Puts the title of a page without a header where the other pages have theirs.
+const PAGE_TITLE_TOP: f32 = 14.0;
+/// Height of the profile row at the bottom of the sidebar.
+const SIDEBAR_FOOTER_HEIGHT: f32 = 36.0;
+/// Room for the name there, between the avatar and the Help and Settings buttons.
+const SIDEBAR_NAME_WIDTH: f32 = 82.0;
 
 fn open_new(
     app_window: &Rc<RefCell<Option<WindowHandle<AppWindow>>>>,
@@ -550,6 +565,8 @@ fn open_new(
             titlebar: Some(TitlebarOptions {
                 title: Some("Hello".into()),
                 appears_transparent: true,
+                // Inside the raised sidebar panel.
+                traffic_light_position: Some(gpui::point(px(20.0), px(20.0))),
                 ..Default::default()
             }),
             is_resizable: !preview_mode,
@@ -659,11 +676,11 @@ impl Pane {
     const ALL: [Self; 17] = [
         Self::Home,
         Self::Meetings,
+        Self::History,
         Self::Profile,
         Self::Dictionary,
         Self::Snippets,
         Self::Transforms,
-        Self::History,
         Self::Modes,
         Self::Commands,
         Self::Typing,
@@ -743,6 +760,9 @@ impl Pane {
     /// The sidebar heading each pane is listed under. Settings pages live in the sheet.
     fn group(self) -> &'static str {
         match self {
+            Self::Home | Self::Meetings | Self::History | Self::Profile => "Overview",
+            Self::Dictionary | Self::Snippets => "Your words",
+            Self::Transforms | Self::Modes | Self::Commands | Self::Typing => "Tools",
             Self::HudLab | Self::Activity => "Developer",
             _ => "",
         }
@@ -1332,6 +1352,8 @@ pub struct AppWindow {
     home_copied: Option<u64>,
     /// The Home row whose ⋯ menu is open.
     home_menu: Option<u64>,
+    /// The page shows its chosen item (a dictation, note, mode or command), not its list.
+    detail_open: bool,
     /// The popup the last mouse press closed, and where that press was. A popup closes
     /// on a press outside it and its own button counts as outside, so without this the
     /// release of that same click would open it again.
@@ -1345,8 +1367,6 @@ pub struct AppWindow {
     main_pane: Pane,
     /// The Settings tab shown when the sheet opens: the last one used.
     sheet_tab: Pane,
-    /// The sidebar is hidden with the button by the window buttons.
-    sidebar_hidden: bool,
     /// The Help menu above the Help item is open.
     help_menu_open: bool,
     /// What else uses each shortcut (dictation, paste last, meeting notes): macOS
@@ -1941,6 +1961,7 @@ impl AppWindow {
             home_entries: Vec::new(),
             home_copied: None,
             home_menu: None,
+            detail_open: preview_mode && std::env::var_os("HELLO_PREVIEW_DETAIL").is_some(),
             menu_dismissed_by: None,
             home_search_open: false,
             home_search: {
@@ -1954,8 +1975,6 @@ impl AppWindow {
             home_meetings_past: false,
             main_pane: Pane::Home,
             sheet_tab: Pane::General,
-            sidebar_hidden: preview_mode
-                && std::env::var_os("HELLO_PREVIEW_SIDEBAR_HIDDEN").is_some(),
             help_menu_open: preview_mode && std::env::var_os("HELLO_PREVIEW_HELP").is_some(),
             shortcut_clashes: if preview_mode
                 && std::env::var_os("HELLO_PREVIEW_SHORTCUT_CLASHES").is_some()
@@ -2049,6 +2068,9 @@ impl AppWindow {
         window.reload_history(cx);
         window.reload_home();
         if window.preview {
+            if window.detail_open {
+                window.selected_command = window.commands.first().map(|command| command.id.clone());
+            }
             window.selected_history = window.history_entries.first().map(|entry| entry.id);
         }
         if matches!(window.pane, Pane::Modes | Pane::History | Pane::Home) {
@@ -2088,6 +2110,9 @@ impl AppWindow {
         if pane.is_sheet() {
             self.sheet_tab = pane;
         } else {
+            if self.main_pane != pane {
+                self.detail_open = false;
+            }
             self.main_pane = pane;
         }
         self.mode_context_menu = None;
@@ -2101,14 +2126,6 @@ impl AppWindow {
                 self.meeting_copied = false;
                 self.meeting_retention_open = false;
                 self.reload_meetings();
-                // Open on the newest note rather than an empty panel.
-                if self.selected_meeting.is_none()
-                    && let Some(first) = self.meetings.first()
-                {
-                    self.selected_meeting = Some(first.id.clone());
-                    self.meeting_tab = MeetingTab::Transcript;
-                    self.load_selected_meeting();
-                }
             }
             Pane::Commands | Pane::Activity => self.reload_events(),
             Pane::History => {
@@ -2146,6 +2163,7 @@ impl AppWindow {
         self.select_pane(Pane::Meetings, cx);
         if meeting.is_some() {
             self.selected_meeting = meeting;
+            self.detail_open = true;
             self.meeting_tab = MeetingTab::Transcript;
             self.load_selected_meeting();
         }
@@ -2661,6 +2679,10 @@ impl AppWindow {
                     && next_active.is_some()
                 {
                     self.selected_meeting = next_active;
+                    // Notes that just started open by themselves.
+                    if self.main_pane == Pane::Meetings {
+                        self.detail_open = true;
+                    }
                 }
                 if meeting::active(&meetings).is_none()
                     && (previous_active.is_some()
@@ -3127,12 +3149,14 @@ impl AppWindow {
                             .text_size(px(12.5))
                             .text_color(rgb(TEXT))
                             .child("Dictation deleted")
-                            .child(header_button("Undo").id("history-undo-button").on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.undo_history_delete(cx)
-                                }),
-                            )),
+                            .child(
+                                glyph_button(Glyph::Undo, "Undo")
+                                    .id("history-undo-button")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.undo_history_delete(cx)
+                                    })),
+                            ),
                     ),
             )
             .into_any_element()
@@ -3156,7 +3180,11 @@ impl AppWindow {
         cx.notify();
     }
 
-    fn render_history(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_history(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.shows_detail() {
+            let detail = self.render_history_detail(cx);
+            return self.detail_page("History", None, detail, cx);
+        }
         let retention = self.settings.history_retention;
         let search = div().w(px(130.0)).child(self.history_search.entity.clone());
         let retention_control = glyph_button(Glyph::Clock, format!("Keep {}", retention.label()))
@@ -3305,36 +3333,29 @@ impl AppWindow {
             .child(retention_control)
             .child(clear)
             .into_any_element();
-        let effective_selected = self.effective_history_selection();
+        // Row: padding, time, text, app, arrow, and the gaps between them.
+        let text_width =
+            (page_width(window) - 2.0 - 36.0 - 66.0 - HISTORY_APP_WIDTH - 14.0 - 42.0).max(160.0);
+        let preview_chars = history_preview_chars(text_width);
+        let mut sections: Vec<AnyElement> = Vec::new();
         let mut rows: Vec<AnyElement> = Vec::new();
-        let mut current_day: Option<String> = None;
         for (index, entry) in self.history_entries.iter().enumerate() {
             let day = history_day_label(entry.timestamp_ms);
-            if current_day.as_deref() != Some(day.as_str()) {
-                let count = self
-                    .history_entries
-                    .iter()
-                    .filter(|other| history_day_label(other.timestamp_ms) == day)
-                    .count();
-                rows.push(group_heading(day.clone(), Some(count)).into_any_element());
-                current_day = Some(day);
-            }
+            let same_day = |other: Option<&HistoryEntry>| {
+                other.is_some_and(|other| history_day_label(other.timestamp_ms) == day)
+            };
+            let first = rows.is_empty();
+            let last = !same_day(self.history_entries.get(index + 1));
             let id = entry.id;
-            let selected = effective_selected == Some(id);
-            let preview = history_preview(&entry.final_text);
+            let preview = history_preview(&entry.final_text, preview_chars);
             let application = entry.application.clone();
             let app_icon = application.as_deref().map(|name| {
                 application_icon(
                     self.application_catalog.application_named(name),
                     Some(name),
-                    14.0,
+                    16.0,
                 )
             });
-            let mut meta = clock_time(entry.timestamp_ms);
-            if let Some(application) = &application {
-                meta.push_str(" · ");
-                meta.push_str(application);
-            }
             let group: SharedString = format!("history-row-{index}").into();
             let copied = self.history_copied == Some(id);
             let hover = hover_bar(group.clone(), copied)
@@ -3346,7 +3367,6 @@ impl AppWindow {
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
-                        this.selected_history = Some(id);
                         this.copy_history_entry(id, cx);
                     })),
                 )
@@ -3359,54 +3379,71 @@ impl AppWindow {
                     ),
                 );
             rows.push(
-                list_row(selected)
+                page_row(first, last)
                     .id(("history-entry", index))
                     .relative()
                     .group(group)
-                    .flex_row()
-                    .items_start()
-                    .gap(px(10.0))
-                    .py(px(10.0))
                     .child(
                         div()
-                            .w(px(HISTORY_ROW_TEXT_WIDTH))
+                            .w(px(66.0))
+                            .flex_none()
+                            .text_size(px(12.5))
+                            .text_color(rgb(MUTED))
+                            .child(clock_time(entry.timestamp_ms)),
+                    )
+                    .child(
+                        div()
+                            .w(px(text_width))
+                            .flex_none()
+                            .text_size(px(13.5))
+                            .line_height(px(20.0))
+                            .text_color(rgb(TEXT))
+                            .line_clamp(2)
+                            .text_ellipsis()
+                            .child(preview),
+                    )
+                    .child(
+                        div()
+                            .w(px(HISTORY_APP_WIDTH))
+                            .flex_none()
                             .flex()
-                            .flex_col()
-                            .gap(px(5.0))
+                            .items_center()
+                            .gap(px(7.0))
+                            .children(app_icon)
                             .child(
-                                div()
-                                    .w(px(HISTORY_ROW_TEXT_WIDTH))
-                                    .text_size(px(12.5))
-                                    .line_height(px(17.0))
-                                    .text_color(rgb(if selected { TEXT } else { TEXT_SOFT }))
-                                    .line_clamp(2)
-                                    .text_ellipsis()
-                                    .child(preview),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(5.0))
-                                    .when_some(app_icon, |meta_row, icon| meta_row.child(icon))
-                                    .child(
-                                        div()
-                                            .text_size(px(10.5))
-                                            .text_color(rgb(if selected { MUTED } else { FAINT }))
-                                            .child(meta),
-                                    ),
+                                one_line(application.unwrap_or_default(), HISTORY_APP_WIDTH - 23.0)
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(MUTED)),
                             ),
                     )
+                    .child(glyph(Glyph::ChevronRight, 14.0, FAINT))
                     .child(hover)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.selected_history = Some(id);
                         this.history_clear_armed = false;
+                        this.detail_open = true;
                         cx.notify();
                     }))
                     .into_any_element(),
             );
+            if last {
+                sections.push(small_caps_label(format!("{day} \u{b7} {}", rows.len())));
+                sections.push(
+                    plain_list()
+                        .children(std::mem::take(&mut rows))
+                        .into_any_element(),
+                );
+            }
         }
-        let retention_off = retention.is_off();
+        let empty = if retention.is_off() {
+            Some("History is off. New dictations are not retained.")
+        } else if !self.history_entries.is_empty() || self.history_error.is_some() {
+            None
+        } else if self.history_app_filter.is_some() {
+            Some("No dictations into this app match.")
+        } else {
+            Some("No dictations retained yet.")
+        };
         div()
             .size_full()
             .flex()
@@ -3416,60 +3453,31 @@ impl AppWindow {
                 "Everything you dictated, kept privately on this Mac.",
                 Some(header_action),
             ))
-            .child(
-                pane_body().px_5().pb_5().pt_1().child(
-                    pane_content().h_full().gap_4().child(
-                        div()
-                            .flex_1()
-                            .min_h(px(0.0))
-                            .flex()
-                            .flex_row()
-                            .gap_4()
-                            .child(pane_list_card(
-                                "history-list",
-                                if retention_off {
-                                    Some("History is off. New dictations are not retained.")
-                                } else if self.history_entries.is_empty()
-                                    && self.history_error.is_none()
-                                    && self.history_app_filter.is_some()
-                                {
-                                    Some("No dictations into this app match.")
-                                } else if self.history_entries.is_empty()
-                                    && self.history_error.is_none()
-                                {
-                                    Some("No dictations retained yet.")
-                                } else {
-                                    None
-                                },
-                                "History could not be loaded.",
-                                self.history_error.clone(),
-                                rows,
-                            ))
-                            .child(
-                                compact_panel()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .h_full()
-                                    .flex()
-                                    .flex_col()
-                                    .child(self.render_history_detail(cx)),
-                            ),
-                    ),
-                ),
-            )
+            .child(page_list(
+                "history-list",
+                div()
+                    .w_full()
+                    .when_some(empty, |list, message| list.child(empty_card(message)))
+                    .when_some(self.history_error.clone(), |list, error| {
+                        list.child(
+                            compact_panel()
+                                .child(error_message("History could not be loaded.", error)),
+                        )
+                    })
+                    .children(sections),
+            ))
             .into_any_element()
     }
 
-    /// The entry the detail shows: the chosen one, else the newest.
-    fn effective_history_selection(&self) -> Option<u64> {
+    /// The dictation that was opened, while it is still in the list.
+    fn chosen_history(&self) -> Option<u64> {
         self.selected_history
             .filter(|id| self.history_entries.iter().any(|entry| entry.id == *id))
-            .or_else(|| self.history_entries.first().map(|entry| entry.id))
     }
 
     fn render_history_detail(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(entry) = self
-            .effective_history_selection()
+            .chosen_history()
             .and_then(|id| self.history_entries.iter().find(|entry| entry.id == id))
         else {
             return detail_placeholder("Your dictations will appear here.");
@@ -3562,8 +3570,7 @@ impl AppWindow {
             .min_w(px(0.0))
             .h_full()
             .overflow_y_scroll()
-            .px_6()
-            .py_5()
+            .pb_8()
             .child(
                 div()
                     .w_full()
@@ -3747,6 +3754,7 @@ impl AppWindow {
                 .id(("app-nav", index))
                 .child(pane.label())
                 .on_click(cx.listener(move |this, _, _, cx| {
+                    this.detail_open = false;
                     this.select_pane(pane, cx);
                 }))
                 .into_any_element();
@@ -3755,9 +3763,9 @@ impl AppWindow {
                 _ => groups.push((pane.group(), vec![item])),
             }
         }
-        let help_item = navigation_item(NavigationIcon::Help, self.help_menu_open)
+        let help_button = sidebar_icon_button(NavigationIcon::Help, self.help_menu_open)
             .id("sidebar-help")
-            .child("Help")
+            .when(!self.help_menu_open, |button| button.tooltip(hint("Help")))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
@@ -3767,127 +3775,134 @@ impl AppWindow {
                 }),
             );
         let help_menu = self.help_menu_open.then(|| self.render_help_menu(cx));
-        let hide_sidebar =
-            sidebar_toggle_button("hide-sidebar").on_click(cx.listener(|this, _, _, cx| {
-                this.sidebar_hidden = true;
-                this.help_menu_open = false;
-                cx.notify();
-            }));
-        let settings_open = self.pane.is_sheet();
-        let settings_item = navigation_item(NavigationIcon::Preferences, settings_open)
+        let account_open = self.pane == Pane::Account;
+        let settings_open = self.pane.is_sheet() && !account_open;
+        let settings_button = sidebar_icon_button(NavigationIcon::Preferences, settings_open)
             .id("sidebar-settings")
-            .child("Settings")
+            .when(!self.pane.is_sheet(), |button| {
+                button.tooltip(hint("Settings"))
+            })
             .on_click(cx.listener(|this, _, _, cx| {
                 let tab = this.sheet_tab;
                 this.select_pane(tab, cx);
             }));
-        let brand = div()
-            .px(px(8.0))
-            .pt(px(6.0))
-            .pb(px(14.0))
+        let name = profile_display_name(&self.settings);
+        let profile = div()
+            .id("sidebar-profile")
+            .h(px(SIDEBAR_FOOTER_HEIGHT))
+            .flex_1()
+            .min_w_0()
+            .px(px(6.0))
             .flex()
             .items_center()
-            .gap(px(7.0))
-            .child(img(app_mark()).size(px(20.0)).flex_none())
+            .gap(px(8.0))
+            .rounded(px(8.0))
+            .when(account_open, |row| {
+                row.bg(rgb(crate::desktop_ui::NAV_SELECTED))
+            })
+            .when(!account_open, |row| {
+                row.hover(|row| row.bg(rgb(crate::desktop_ui::NAV_HOVER)))
+            })
+            .child(profile_avatar(&name, 24.0))
+            .child(
+                // A fixed width, so that a long name ends in "…".
+                div()
+                    .w(px(SIDEBAR_NAME_WIDTH))
+                    .flex_none()
+                    .overflow_hidden()
+                    .line_clamp(1)
+                    .text_ellipsis()
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(TEXT))
+                    .child(name),
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.select_pane(Pane::Account, cx);
+            }));
+        let footer = div()
+            .flex_none()
+            .pt(px(8.0))
+            .border_t_1()
+            .border_color(tone(LINE))
+            .flex()
+            .items_center()
+            .gap(px(2.0))
+            .child(profile)
+            .child(help_button)
+            .child(settings_button);
+        let brand = div()
+            .px(px(8.0))
+            .pt(px(8.0))
+            .pb(px(2.0))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(9.0))
+            .child(img(app_mark()).size(px(26.0)).flex_none())
             .child(
                 div()
-                    .text_size(px(15.0))
-                    .font_weight(FontWeight::BOLD)
+                    .font_family("Avenir Next")
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(21.0))
+                    .line_height(px(30.0))
                     .text_color(rgb(TEXT))
                     .child("Hello"),
-            )
-            // Hide the sidebar from the row with Hello's name, at its right end.
-            .child(div().flex_1())
-            .child(hide_sidebar);
-        sidebar_frame()
+            );
+        let panel = sidebar_frame()
             .relative()
-            .w(px(SIDEBAR_WIDTH))
+            .w(px(SIDEBAR_PANEL_WIDTH))
+            .h_full()
             .px(px(8.0))
             .pt(px(6.0))
             .pb(px(10.0))
             .flex()
             .flex_col()
             // Room for the window buttons.
-            .child(div().h(px(28.0)))
-            .child(div().h(px(6.0)))
+            .child(div().h(px(TITLE_BAR_HEIGHT)).flex_none())
             .child(brand)
-            .children(groups.into_iter().map(|(group, items)| {
+            .child(
+                // In a low window only the pages scroll; the profile, Help and Settings stay in view.
                 div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(1.0))
-                    .when(!group.is_empty(), |section| {
-                        section.child(
-                            div()
-                                .px(px(8.0))
-                                .pt(px(14.0))
-                                .pb(px(4.0))
-                                .text_size(px(10.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(FAINT))
-                                .child(group.to_uppercase()),
-                        )
-                    })
-                    .children(items)
-            }))
-            .child(div().flex_1())
+                    .id("sidebar-pages")
+                    .flex_1()
+                    .min_h_0()
+                    .mb(px(8.0))
+                    .overflow_y_scroll()
+                    .children(groups.into_iter().map(|(group, items)| {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.0))
+                            .when(!group.is_empty(), |section| {
+                                section.child(
+                                    div()
+                                        .px(px(8.0))
+                                        .pt(px(14.0))
+                                        .pb(px(4.0))
+                                        .text_size(px(10.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(FAINT))
+                                        .child(group.to_uppercase()),
+                                )
+                            })
+                            .children(items)
+                    })),
+            )
             // The version lives in Settings → Account; the sidebar only flags an update.
             .children(
                 sidebar_update_button(self.update_status, self.preview)
                     .map(|button| button.mb_2().justify_center()),
             )
-            .child(settings_item)
-            .child(help_item)
-            .children(help_menu)
-            .into_any_element()
-    }
-
-    /// The strip above the page panel: the show-sidebar button (while the sidebar is
-    /// hidden) and the avatar, which opens Account.
-    fn render_top_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let name = profile_display_name(&self.settings);
-        let show_sidebar = self.sidebar_hidden.then(|| {
-            sidebar_toggle_button("show-sidebar").on_click(cx.listener(|this, _, _, cx| {
-                this.sidebar_hidden = false;
-                cx.notify();
-            }))
-        });
+            .child(footer)
+            .children(help_menu);
         div()
-            .absolute()
-            .top_0()
-            .left(px(if self.sidebar_hidden {
-                0.0
-            } else {
-                SIDEBAR_WIDTH
-            }))
-            .right_0()
-            .h(px(TOP_BAR_HEIGHT))
-            .pr(px(14.0))
-            // Clear of the window buttons when the sidebar is hidden.
-            .pl(px(if self.sidebar_hidden { 72.0 } else { 8.0 }))
-            .flex()
-            .items_center()
-            .children(show_sidebar)
-            .child(div().flex_1())
-            .child(
-                div()
-                    .id("top-bar-avatar")
-                    .rounded_full()
-                    .child(profile_avatar(&name, 24.0))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.select_pane(Pane::Account, cx);
-                    })),
-            )
+            .flex_none()
+            .w(px(SIDEBAR_WIDTH))
+            .h_full()
+            .p(px(crate::desktop_ui::SIDEBAR_GAP))
+            .child(panel)
             .into_any_element()
-    }
-
-    /// How far the page panel starts from the window's left edge.
-    fn sidebar_width(&self) -> f32 {
-        if self.sidebar_hidden {
-            8.0
-        } else {
-            SIDEBAR_WIDTH
-        }
     }
 
     /// Help: what's new, shortcuts, reporting a problem and the log folder.
@@ -3895,18 +3910,8 @@ impl AppWindow {
         const RELEASES: &str = "https://github.com/dhruba-datta/hello/releases";
         const ISSUES: &str = "https://github.com/dhruba-datta/hello/issues/new";
         const WEBSITE: &str = "https://hello.minutecampus.com";
-        let item = |id: &'static str, label: &'static str| {
-            div()
-                .id(id)
-                .h(px(28.0))
-                .px(px(10.0))
-                .flex()
-                .items_center()
-                .rounded(px(6.0))
-                .text_size(px(12.5))
-                .text_color(rgb(TEXT))
-                .hover(|item| item.bg(rgb(crate::desktop_ui::NAV_HOVER)))
-                .child(label)
+        let item = |id: &'static str, icon: Glyph, label: &'static str| {
+            menu_item(icon, label, false).id(id)
         };
         // Like the other menus: act on mouse down, before the window's own mouse-down
         // handler closes the menu.
@@ -3922,8 +3927,8 @@ impl AppWindow {
             .id("help-menu")
             .absolute()
             .left(px(8.0))
-            .bottom(px(44.0))
-            .w(px(200.0))
+            .bottom(px(SIDEBAR_FOOTER_HEIGHT + 16.0))
+            .w(px(SIDEBAR_PANEL_WIDTH - 18.0))
             .p(px(5.0))
             .flex()
             .flex_col()
@@ -3933,37 +3938,41 @@ impl AppWindow {
             .bg(rgb(POPOVER))
             .shadow_lg()
             .child(
-                item("help-whats-new", "What's new")
+                item("help-whats-new", Glyph::Gift, "What's new")
                     .on_mouse_down(MouseButton::Left, cx.listener(open(RELEASES))),
             )
-            .child(item("help-shortcuts", "Keyboard shortcuts").on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.help_menu_open = false;
-                    cx.stop_propagation();
-                    this.select_pane(Pane::Settings, cx);
-                }),
-            ))
             .child(
-                item("help-website", "Hello website")
+                item("help-shortcuts", Glyph::Keyboard, "Keyboard shortcuts").on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.help_menu_open = false;
+                        cx.stop_propagation();
+                        this.select_pane(Pane::Settings, cx);
+                    }),
+                ),
+            )
+            .child(
+                item("help-website", Glyph::Globe, "Hello website")
                     .on_mouse_down(MouseButton::Left, cx.listener(open(WEBSITE))),
             )
             .child(div().my(px(4.0)).h(px(1.0)).bg(tone(LINE)))
             .child(
-                item("help-report", "Report a problem")
+                item("help-report", Glyph::Bug, "Report a problem")
                     .on_mouse_down(MouseButton::Left, cx.listener(open(ISSUES))),
             )
-            .child(item("help-logs", "Open the log folder").on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.help_menu_open = false;
-                    if let Ok(logs) = crate::app_paths::logs_dir() {
-                        open_externally(&logs.to_string_lossy());
-                    }
-                    cx.stop_propagation();
-                    cx.notify();
-                }),
-            ))
+            .child(
+                item("help-logs", Glyph::Folder, "Open the log folder").on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.help_menu_open = false;
+                        if let Ok(logs) = crate::app_paths::logs_dir() {
+                            open_externally(&logs.to_string_lossy());
+                        }
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                ),
+            )
             .into_any_element()
     }
 
@@ -4057,7 +4066,7 @@ impl AppWindow {
             }
         }
         let width = (f32::from(viewport.width) - 80.0).clamp(560.0, 900.0);
-        let height = (f32::from(viewport.height) - 64.0).clamp(420.0, 680.0);
+        let height = (f32::from(viewport.height) - 88.0).clamp(420.0, 680.0);
         div()
             .id("settings-sheet-backdrop")
             .absolute()
@@ -4365,17 +4374,84 @@ impl AppWindow {
         self.select_pane(Pane::History, cx);
         if self.history_entries.iter().any(|entry| entry.id == id) {
             self.selected_history = Some(id);
+            self.detail_open = true;
         }
         cx.notify();
     }
 
-    /// Home: a welcome, a banner, the newest dictations by day on
-    /// the left and a quiet stats card on the right.
+    /// Whether the page shows its chosen item instead of its list.
+    fn shows_detail(&self) -> bool {
+        self.detail_open
+            && match self.main_pane {
+                Pane::History => self.chosen_history().is_some(),
+                Pane::Meetings => self
+                    .selected_meeting
+                    .as_ref()
+                    .is_some_and(|id| self.meetings.iter().any(|meeting| &meeting.id == id)),
+                Pane::Modes => true,
+                Pane::Commands => self
+                    .selected_command
+                    .as_ref()
+                    .is_some_and(|id| self.commands.iter().any(|command| &command.id == id)),
+                _ => false,
+            }
+    }
+
+    fn close_detail(&mut self, cx: &mut Context<Self>) {
+        self.detail_open = false;
+        self.meeting_delete_armed = None;
+        self.mode_delete_armed = false;
+        cx.notify();
+    }
+
+    /// One item on a page of its own: a way back to the list, then the item.
+    fn detail_page(
+        &self,
+        back: &'static str,
+        action: Option<AnyElement>,
+        body: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .h(px(64.0))
+                    .flex_none()
+                    .px_8()
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(px(PANE_CONTENT_WIDTH))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                glyph_button(Glyph::Back, back)
+                                    .id("detail-back")
+                                    .on_click(cx.listener(|this, _, _, cx| this.close_detail(cx))),
+                            )
+                            .children(action),
+                    ),
+            )
+            .child(
+                pane_body()
+                    .px_8()
+                    .child(pane_content().h_full().child(body)),
+            )
+            .into_any_element()
+    }
+
+    /// Home, in one column: a welcome, a banner, meetings and the newest dictations by
+    /// day.
     fn render_home(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        // GPUI's flex sizing lets long text push this two-column page wider than the panel,
-        // so the columns get explicit widths from the window.
-        let panel = f32::from(window.viewport_size().width) - self.sidebar_width() - 10.0 - 72.0;
-        let left_width = (panel.min(1060.0) - 250.0 - 24.0).max(320.0);
+        // GPUI's flex sizing lets long text push the page wider than the window, so the column
+        // gets an explicit width.
+        let left_width = page_width(window);
         // Row: padding, time column, gap, text, gap, actions.
         let text_width = (left_width - 2.0 - 36.0 - 76.0 - 16.0 - 66.0).max(140.0);
         let name = profile_display_name(&self.settings);
@@ -4384,8 +4460,6 @@ impl AppWindow {
             .next()
             .unwrap_or("there")
             .to_string();
-        let today = crate::history::local_day(now_ms());
-        let streak = self.history_insights.streak_days(today);
         let shortcut = hotkey_binding(&self.settings, HotkeyKind::Dictation)
             .map(|binding| binding.keycaps().join(" "))
             .unwrap_or_else(|| "your shortcut".into());
@@ -4501,16 +4575,21 @@ impl AppWindow {
                 } else {
                     sections.push(small_caps_label(day.clone()));
                 }
-                current_day = Some(day);
+                current_day = Some(day.clone());
             }
-            rows.push(self.render_home_row(
-                entry,
-                index,
-                text_width,
-                preview_hover && index == 0,
-                rows.is_empty(),
-                cx,
-            ));
+            rows.push(
+                self.render_home_row(
+                    entry,
+                    index,
+                    text_width,
+                    preview_hover && index == 0,
+                    rows.is_empty(),
+                    entries
+                        .get(index + 1)
+                        .is_none_or(|next| history_day_label(next.timestamp_ms) != day),
+                    cx,
+                ),
+            );
         }
         flush(&mut rows, &mut sections);
         if entries.is_empty() {
@@ -4547,7 +4626,6 @@ impl AppWindow {
                     .into_any_element(),
             );
         }
-        let stats = self.render_home_stats(streak);
         div()
             .id("home-scroll")
             .size_full()
@@ -4557,33 +4635,36 @@ impl AppWindow {
                     .w_full()
                     .flex()
                     .justify_center()
-                    .px(px(36.0))
-                    .pt(px(30.0))
+                    .px_8()
+                    .pt(px(PAGE_TITLE_TOP))
                     .pb(px(60.0))
                     .child(
                         div()
+                            .w(px(left_width))
+                            .flex_none()
                             .flex()
-                            .items_start()
-                            .gap(px(24.0))
+                            .flex_col()
                             .child(
                                 div()
-                                    .w(px(left_width))
-                                    .flex_none()
-                                    .flex()
-                                    .flex_col()
-                                    .child(
-                                        div()
-                                            .pb(px(20.0))
-                                            .text_size(px(24.0))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(rgb(TEXT))
-                                            .child(format!("Welcome back, {first_name}")),
-                                    )
-                                    .children(banner)
-                                    .children(meetings_card)
-                                    .children(sections),
+                                    .text_size(px(26.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(rgb(TEXT))
+                                    .child(format!("Welcome back, {first_name}")),
                             )
-                            .child(div().pt(px(56.0)).child(stats)),
+                            .child(
+                                div()
+                                    .pt(px(4.0))
+                                    .pb(px(20.0))
+                                    .text_size(px(13.0))
+                                    .text_color(rgb(MUTED))
+                                    .child(
+                                        "No word limit and no account. Speech, AI polish and \
+                                         history stay on this Mac.",
+                                    ),
+                            )
+                            .children(banner)
+                            .children(meetings_card)
+                            .children(sections),
                     ),
             )
             .into_any_element()
@@ -4597,12 +4678,14 @@ impl AppWindow {
         text_width: f32,
         force_actions: bool,
         first: bool,
+        last: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = entry.id;
         let group: SharedString = format!("home-row-{index}").into();
         let copied = self.home_copied == Some(id);
-        let menu_open = self.home_menu == Some(id);
+        let sample_menu = self.preview && first && std::env::var_os("HELLO_PREVIEW_MENU").is_some();
+        let menu_open = self.home_menu == Some(id) || sample_menu;
         let action_button = |key: &'static str, icon: Glyph, color: u32| {
             div()
                 .id((key, index))
@@ -4658,18 +4741,8 @@ impl AppWindow {
             }));
         let menu =
             menu_open.then(|| {
-                let item = |key: &'static str, label: &'static str, danger: bool| {
-                    div()
-                        .id(key)
-                        .w_full()
-                        .px(px(10.0))
-                        .py(px(7.0))
-                        .rounded(px(7.0))
-                        .text_size(px(13.0))
-                        .text_color(rgb(if danger { NEGATIVE } else { TEXT }))
-                        .cursor_pointer()
-                        .hover(|item| item.bg(rgb(crate::desktop_ui::NAV_HOVER)))
-                        .child(label)
+                let item = |key: &'static str, icon: Glyph, label: &'static str, danger: bool| {
+                    menu_item(icon, label, danger).id(key).cursor_pointer()
                 };
                 deferred(
                 div()
@@ -4690,20 +4763,20 @@ impl AppWindow {
                         this.home_menu = None;
                         cx.notify();
                     }))
-                    .child(item("home-menu-open", "Open in History", false).on_click(
+                    .child(item("home-menu-open", Glyph::History, "Open in History", false).on_click(
                         cx.listener(move |this, _, _, cx| {
                             this.home_menu = None;
                             this.open_history_entry(id, cx);
                         }),
                     ))
-                    .child(item("home-menu-dictionary", "Add to Dictionary", false).on_click(
+                    .child(item("home-menu-dictionary", Glyph::Book, "Add to Dictionary", false).on_click(
                         cx.listener(move |this, _, window, cx| {
                             this.home_menu = None;
                             this.open_history_entry(id, cx);
                             this.add_history_entry_to_dictionary(id, window, cx);
                         }),
                     ))
-                    .child(item("home-menu-delete", "Delete", true).on_click(cx.listener(
+                    .child(item("home-menu-delete", Glyph::Trash, "Delete", true).on_click(cx.listener(
                         move |this, _, _, cx| {
                             this.home_menu = None;
                             match this.history.as_ref().map(|history| history.delete(id)) {
@@ -4750,6 +4823,7 @@ impl AppWindow {
             .items_center()
             .gap(px(8.0))
             .when(!first, |row| row.border_t_1().border_color(tone(LINE)))
+            .map(|row| round_row(row, first, last))
             .hover(|row| row.bg(rgb(crate::desktop_ui::NAV_HOVER)))
             .when(keep_actions, |row| {
                 row.bg(rgb(crate::desktop_ui::NAV_HOVER))
@@ -4833,7 +4907,7 @@ impl AppWindow {
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(gpui::rgb(0x111111))
                     .cursor_pointer()
-                    .child("Set up")
+                    .child(icon_label(Glyph::Gear, 0x000000, "Set up"))
                     .on_click(cx.listener(|this, _, _, cx| this.select_pane(Pane::Settings, cx))),
             )
             .child(
@@ -4880,13 +4954,13 @@ impl AppWindow {
                     cx.notify();
                 }))
         };
-        let start = header_button(if recording {
-            "Stop notes"
+        let start = if recording {
+            glyph_button(Glyph::Stop, "Stop notes")
         } else if busy {
-            "Starting\u{2026}"
+            glyph_button(Glyph::Clock, "Starting\u{2026}")
         } else {
-            "Take notes"
-        })
+            glyph_button(Glyph::Notes, "Take notes")
+        }
         .id("home-meeting-start")
         .flex_none()
         .on_click(cx.listener(move |this, _, _, cx| {
@@ -4942,6 +5016,7 @@ impl AppWindow {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.select_pane(Pane::Meetings, cx);
                             this.selected_meeting = Some(id.clone());
+                            this.detail_open = true;
                             this.load_selected_meeting();
                             cx.notify();
                         }))
@@ -4968,7 +5043,7 @@ impl AppWindow {
                         "Notes get the meeting's title and who was invited.".into(),
                     ))
                     .child(
-                        compact_button("Turn on")
+                        compact_button(icon_label(Glyph::Calendar, TEXT_SOFT, "Turn on"))
                             .id("home-calendar-on")
                             .flex_none()
                             .on_click(
@@ -5030,80 +5105,6 @@ impl AppWindow {
                     .child(start),
             )
             .children(body)
-            .into_any_element()
-    }
-
-    /// The stats card on Home, numbers in a serif face like a printed page.
-    fn render_home_stats(&self, streak: usize) -> AnyElement {
-        let insights = &self.history_insights;
-        let saved = insights.minutes_saved();
-        let saved = if saved >= 60.0 {
-            format!("{} h {} min", (saved / 60.0) as u64, (saved % 60.0) as u64)
-        } else {
-            format!("{saved:.0} min")
-        };
-        let stat = |value: String, label: &'static str| {
-            div()
-                .flex()
-                .items_end()
-                .gap(px(8.0))
-                .mb(px(8.0))
-                .child(
-                    div()
-                        .font_family("Georgia")
-                        .text_size(px(27.0))
-                        .text_color(rgb(TEXT))
-                        .child(value),
-                )
-                .child(
-                    div()
-                        .pb(px(4.0))
-                        .text_size(px(13.5))
-                        .text_color(rgb(TEXT_SOFT))
-                        .child(label),
-                )
-        };
-        div()
-            .w(px(250.0))
-            .flex_none()
-            .rounded(px(PANEL_RADIUS))
-            .border_1()
-            .border_color(tone(LINE))
-            .bg(tone(SURFACE))
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .px(px(22.0))
-                    .pt(px(20.0))
-                    .pb(px(12.0))
-                    .child(stat(format_count(insights.words), "total words"))
-                    .child(stat(
-                        insights
-                            .words_per_minute()
-                            .map_or_else(|| "\u{2014}".to_string(), |wpm| format!("{wpm:.0}")),
-                        "wpm",
-                    ))
-                    .child(stat(streak.to_string(), "day streak")),
-            )
-            .child(div().h(px(1.0)).bg(tone(LINE)))
-            .child(
-                div()
-                    .px(px(22.0))
-                    .py(px(16.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.0))
-                    .child(
-                        div()
-                            .text_size(px(13.5))
-                            .text_color(rgb(TEXT))
-                            .child(format!("About {saved} saved")),
-                    )
-                    .child(div().text_size(px(12.5)).line_height(px(18.0)).text_color(rgb(MUTED)).child(
-                        "No word limit and no account. Speech, AI polish and history stay on this Mac.",
-                    )),
-            )
             .into_any_element()
     }
 
@@ -5183,8 +5184,7 @@ impl AppWindow {
         let apps_count = insights.applications.len();
         let kinds_card = compact_panel()
             .p_4()
-            .flex_1()
-            .min_w_0()
+            .flex_none()
             .child(
                 div()
                     .flex()
@@ -5215,7 +5215,6 @@ impl AppWindow {
             }));
         let streak_card = compact_panel()
             .p_4()
-            .w(px(272.0))
             .flex_none()
             .child(
                 div()
@@ -5232,7 +5231,7 @@ impl AppWindow {
                     .text_color(rgb(MUTED))
                     .child(format!("Longest: {} days", insights.longest_streak())),
             )
-            .child(div().mt_3().child(streak_grid(insights, today, 16, 11.0)));
+            .child(div().mt_3().child(streak_grid(insights, today, 36, 11.0)));
         let meeting_count = self.meetings.len();
         let meeting_ms: u64 = self.meetings.iter().map(meeting_duration).sum();
         let voices = crate::speakers::load_voices().len();
@@ -5245,13 +5244,13 @@ impl AppWindow {
                     .w_full()
                     .flex()
                     .justify_center()
-                    .px(px(36.0))
-                    .pt(px(30.0))
+                    .px_8()
+                    .pt(px(PAGE_TITLE_TOP))
                     .pb(px(60.0))
                     .child(
                         div()
                             .w_full()
-                            .max_w(px(1040.0))
+                            .max_w(px(PANE_CONTENT_WIDTH))
                             .flex()
                             .flex_col()
                             .child(page_title("Insights".to_string()))
@@ -5267,7 +5266,7 @@ impl AppWindow {
                                 div()
                                     .mt(px(14.0))
                                     .flex()
-                                    .items_start()
+                                    .flex_col()
                                     .gap(px(14.0))
                                     .child(kinds_card)
                                     .child(streak_card),
@@ -5700,7 +5699,11 @@ impl AppWindow {
             .items_center()
             .text_size(px(11.0))
             .text_color(rgb(MUTED))
-            .child(if testing { "Listening\u{2026}" } else { "Test" })
+            .child(if testing {
+                icon_label(Glyph::Mic, MUTED, "Listening\u{2026}")
+            } else {
+                icon_label(Glyph::Keyboard, MUTED, "Test")
+            })
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.start_shortcut_test(kind, cx);
             }))
@@ -5935,7 +5938,7 @@ impl AppWindow {
                             .child(inputs.output.entity.clone()),
                     )
                     .child(
-                        compact_button("×")
+                        compact_button(glyph(Glyph::Close, 13.0, MUTED))
                             .id(("remove-text-replacement", index))
                             .size(px(30.0))
                             .px_0()
@@ -6123,13 +6126,18 @@ impl AppWindow {
                     settings_panel().children(warnings.into_iter().enumerate().map(
                         |(index, warning)| {
                             let (name, description) = permission_warning_copy(warning.kind);
-                            let action = header_button(permission_action_label(warning.action))
-                                .id(permission_warning_id(warning.kind))
-                                .bg(tone(CANVAS))
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                            let action = glyph_button(
+                                permission_action_icon(warning.action),
+                                permission_action_label(warning.action),
+                            )
+                            .id(permission_warning_id(warning.kind))
+                            .bg(tone(CANVAS))
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
                                     this.perform_permission_action(warning);
                                     cx.notify();
-                                }));
+                                },
+                            ));
                             settings_row(name, description, action)
                                 .when(index + 1 == warning_count, |row| row.border_b_0())
                         },
@@ -6152,7 +6160,7 @@ impl AppWindow {
                 .flatten()
         })?;
         let action = if dictation_notice.is_some() {
-            compact_button("Choose model")
+            compact_button(icon_label(Glyph::Download, ON_ACCENT, "Choose model"))
                 .id("choose-required-model")
                 .bg(rgb(ACCENT))
                 .text_color(rgb(ON_ACCENT))
@@ -6172,7 +6180,7 @@ impl AppWindow {
                     matches!(self.command_model_status, CommandModelStatus::Failed),
                     |controls| {
                         controls.child(
-                            header_button("Retry")
+                            glyph_button(Glyph::Redo, "Retry")
                                 .id("retry-command-model")
                                 .bg(tone(CANVAS))
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -6184,7 +6192,7 @@ impl AppWindow {
                     },
                 )
                 .child(
-                    header_button("Turn off commands")
+                    glyph_button(Glyph::Power, "Turn off commands")
                         .id("disable-unavailable-commands")
                         .bg(tone(CANVAS))
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -6438,7 +6446,7 @@ impl AppWindow {
                                 })),
                         )
                         .child(
-                            header_button("Release microphone")
+                            glyph_button(Glyph::Mic, "Release microphone")
                                 .id("confirm-release-microphone")
                                 .bg(tone(SURFACE_SELECTED))
                                 .text_color(rgb(TEXT))
@@ -6567,7 +6575,7 @@ impl AppWindow {
                                                             .px_2p5()
                                                             .text_size(px(11.0))
                                                             .text_color(rgb(MUTED))
-                                                            .child("Clear")
+                                                            .child(icon_label(Glyph::Close, MUTED, "Clear"))
                                                             .on_click(cx.listener(|this, _, _, cx| {
                                                                 this.update_settings(cx, |settings| settings.paste_last_hotkey = None);
                                                             })),
@@ -6596,7 +6604,7 @@ impl AppWindow {
                                                             .px_2p5()
                                                             .text_size(px(11.0))
                                                             .text_color(rgb(MUTED))
-                                                            .child("Clear")
+                                                            .child(icon_label(Glyph::Close, MUTED, "Clear"))
                                                             .on_click(cx.listener(|this, _, _, cx| {
                                                                 this.update_settings(cx, |settings| settings.meeting_notes_hotkey = None);
                                                             })),
@@ -6684,7 +6692,7 @@ impl AppWindow {
                 })
                 .into_any_element()
         } else if self.launch_at_login_status == Some(LoginItemStatus::RequiresApproval) {
-            compact_button("Open Settings")
+            compact_button(icon_label(Glyph::Gear, TEXT_SOFT, "Open Settings"))
                 .id("launch-at-login-approval")
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.request_login_item(LoginItemRequest::OpenSettings);
@@ -6785,7 +6793,7 @@ impl AppWindow {
                                         self.settings.show_dock_icon,
                                     )))
                                     .child(
-                                        compact_button("Quit Hello")
+                                        compact_button(icon_label(Glyph::Power, TEXT_SOFT, "Quit Hello"))
                                             .id("quit-hello-background")
                                             .flex_none()
                                             .bg(tone(SURFACE_HOVER))
@@ -6805,9 +6813,9 @@ impl AppWindow {
                             "Share with AI apps",
                             "AI apps that support MCP can search your dictations and read your meeting notes. Read-only, on this Mac. Copy the setup and add it to the app\u{2019}s MCP settings.",
                             compact_button(if self.mcp_setup_copied {
-                                "Copied"
+                                icon_label(Glyph::Check, TEXT_SOFT, "Copied")
                             } else {
-                                "Copy setup"
+                                icon_label(Glyph::Copy, TEXT_SOFT, "Copy setup")
                             })
                             .id("copy-mcp-setup")
                             .flex_none()
@@ -6966,7 +6974,7 @@ impl AppWindow {
         let status = self.setup_status;
         let microphone = match status.microphone {
             PermissionState::Ready => setup_ready_badge(),
-            PermissionState::NeedsRequest => header_button("Allow")
+            PermissionState::NeedsRequest => glyph_button(Glyph::Shield, "Allow")
                 .id("setup-microphone")
                 .bg(tone(CANVAS))
                 .on_click(cx.listener(|_this, _, _, cx| {
@@ -6974,7 +6982,7 @@ impl AppWindow {
                     cx.notify();
                 }))
                 .into_any_element(),
-            PermissionState::NeedsSettings => header_button("Open Settings")
+            PermissionState::NeedsSettings => glyph_button(Glyph::Gear, "Open Settings")
                 .id("setup-microphone")
                 .bg(tone(CANVAS))
                 .on_click(cx.listener(|_this, _, _, cx| {
@@ -6996,7 +7004,7 @@ impl AppWindow {
             ));
         }
         if status.input_monitoring != PermissionState::Ready {
-            let input_monitoring = header_button("Grant Access")
+            let input_monitoring = glyph_button(Glyph::Shield, "Grant Access")
                 .id("setup-input-monitoring")
                 .bg(tone(CANVAS))
                 .on_click(cx.listener(|_this, _, _, cx| {
@@ -7011,7 +7019,7 @@ impl AppWindow {
             ));
         }
         if status.accessibility != PermissionState::Ready {
-            let accessibility = header_button("Grant Access")
+            let accessibility = glyph_button(Glyph::Shield, "Grant Access")
                 .id("setup-accessibility")
                 .bg(tone(CANVAS))
                 .on_click(cx.listener(|_this, _, _, cx| {
@@ -7044,7 +7052,7 @@ impl AppWindow {
         let models = if models_ready {
             setup_ready_badge()
         } else {
-            compact_button("Choose model")
+            compact_button(icon_label(Glyph::Download, ON_ACCENT, "Choose model"))
                 .id("setup-models")
                 .bg(rgb(ACCENT))
                 .text_color(rgb(ON_ACCENT))
@@ -7486,7 +7494,7 @@ impl AppWindow {
                     )
                 }),
                 glyph_button(
-                    Glyph::Plus,
+                    Glyph::Download,
                     if self.polish_download_error.is_some() {
                         "Try again".to_string()
                     } else {
@@ -7738,13 +7746,16 @@ impl AppWindow {
                 let percent = download.bytes.load(Ordering::Relaxed) * 100 / total;
                 chip(format!("Downloading {percent}%")).into_any_element()
             } else if definition.hosted() {
-                glyph_button(Glyph::Plus, format!("Download {}", definition.size_label()))
-                    .id(("language-model-download", id as usize))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.download_language_model(id);
-                        cx.notify();
-                    }))
-                    .into_any_element()
+                glyph_button(
+                    Glyph::Download,
+                    format!("Download {}", definition.size_label()),
+                )
+                .id(("language-model-download", id as usize))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.download_language_model(id);
+                    cx.notify();
+                }))
+                .into_any_element()
             } else {
                 chip("Not installed")
                     .text_color(rgb(MUTED))
@@ -7813,7 +7824,7 @@ impl AppWindow {
                                 .gap_2()
                                 .when(samples_saved > 0, |controls| {
                                     controls.child(
-                                        compact_button("Show")
+                                        compact_button(icon_label(Glyph::Folder, TEXT_SOFT, "Show"))
                                             .id("language-samples-show")
                                             .on_click(cx.listener(|_, _, _, cx| {
                                                 cx.stop_propagation();
@@ -8015,6 +8026,7 @@ impl AppWindow {
         if self.commit_settings(candidate).is_ok() {
             self.mode_editors.modes.remove(index);
             self.selected_mode = ModeSelection::Default;
+            self.detail_open = false;
             self.mode_delete_armed = false;
             self.application_picker_open = false;
             self.transformation_picker_open = false;
@@ -8038,89 +8050,68 @@ impl AppWindow {
         .detach();
     }
 
-    fn render_modes(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let compact = window.viewport_size().width < px(980.0);
-        let mode_list_width = if compact { 220.0 } else { 250.0 };
+    fn render_modes(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.shows_detail() {
+            let detail = self.render_mode_detail(cx);
+            return self.detail_page("Modes", None, detail, cx);
+        }
         let add = glyph_button(Glyph::Plus, "New mode")
             .id("add-dictation-mode")
             .on_click(cx.listener(|this, _, window, cx| {
                 if let Some(selection) = this.add_mode(cx) {
                     this.select_mode(selection, window, cx);
+                    this.detail_open = true;
                 }
             }));
-        let default_selected = self.selected_mode == ModeSelection::Default;
         let custom_count = self.mode_editors.modes.len();
-        let mut rows = vec![
-            group_heading("Default", None).into_any_element(),
-            mode_row(
-                Glyph::Globe,
-                TINT_BLUE,
-                "Global",
-                "Used in every app",
-                default_selected,
-                &[],
-                &[],
-                &self.application_catalog,
-            )
-            .id("default-dictation-mode")
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.select_mode(ModeSelection::Default, window, cx);
-            }))
-            .into_any_element(),
-        ];
-        rows.extend(
-            self.mode_editors
-                .modes
-                .iter()
-                .enumerate()
-                .map(|(index, row)| {
-                    let name = input_text(&row.inputs.name, cx);
-                    let mode = &row.settings;
-                    let selected = self.selected_mode == ModeSelection::Custom(index);
-                    mode_row(
-                        Glyph::Layers,
-                        mode_tint(index),
-                        name,
-                        "Not linked to any app yet",
-                        selected,
-                        &mode.applications,
-                        &mode.browser_hosts,
-                        &self.application_catalog,
-                    )
-                    .id(("dictation-mode", index))
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                            this.select_mode(ModeSelection::Custom(index), window, cx);
-                            this.mode_context_menu = Some(event.position);
-                            cx.stop_propagation();
-                            cx.notify();
-                        }),
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
+        let default_mode = mode_row(
+            Glyph::Globe,
+            "Global",
+            "Used in every app",
+            (true, true),
+            &[],
+            &[],
+            &self.application_catalog,
+        )
+        .id("default-dictation-mode")
+        .on_click(cx.listener(|this, _, window, cx| {
+            this.select_mode(ModeSelection::Default, window, cx);
+            this.detail_open = true;
+        }));
+        let custom_modes: Vec<AnyElement> = self
+            .mode_editors
+            .modes
+            .iter()
+            .enumerate()
+            .map(|(index, row)| {
+                let name = input_text(&row.inputs.name, cx);
+                let mode = &row.settings;
+                mode_row(
+                    Glyph::Layers,
+                    name,
+                    "Not linked to any app yet",
+                    (index == 0, index + 1 == custom_count),
+                    &mode.applications,
+                    &mode.browser_hosts,
+                    &self.application_catalog,
+                )
+                .id(("dictation-mode", index))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                         this.select_mode(ModeSelection::Custom(index), window, cx);
-                    }))
-                    .into_any_element()
-                })
-                .collect::<Vec<_>>(),
-        );
-        rows.insert(
-            2,
-            group_heading("Your modes", Some(custom_count)).into_any_element(),
-        );
-        if custom_count == 0 {
-            rows.push(
-                div()
-                    .px_2()
-                    .py_2()
-                    .text_size(px(11.0))
-                    .line_height(px(16.0))
-                    .text_color(rgb(FAINT))
-                    .child("Add a mode to write differently in specific apps or websites.")
-                    .into_any_element(),
-            );
-        }
-        let detail = self.render_mode_detail(cx);
+                        this.mode_context_menu = Some(event.position);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.select_mode(ModeSelection::Custom(index), window, cx);
+                    this.detail_open = true;
+                }))
+                .into_any_element()
+            })
+            .collect();
         div()
             .size_full()
             .flex()
@@ -8130,32 +8121,20 @@ impl AppWindow {
                 "Shape how your words are written, app by app.",
                 Some(add.into_any_element()),
             ))
-            .child(
-                pane_body().px_5().pb_5().pt_1().child(
-                    pane_content()
-                        .flex_row()
-                        .gap_4()
-                        .child(
-                            div()
-                                .id("modes-list")
-                                .w(px(mode_list_width))
-                                .h_full()
-                                .flex_none()
-                                .flex()
-                                .flex_col()
-                                .gap_2()
-                                .child(
-                                    compact_panel()
-                                        .id("mode-list-card")
-                                        .overflow_y_scroll()
-                                        .child(
-                                            div().p_2().flex().flex_col().gap_1().children(rows),
-                                        ),
-                                ),
-                        )
-                        .child(detail),
-                ),
-            )
+            .child(page_list(
+                "modes-list",
+                div()
+                    .w_full()
+                    .child(small_caps_label("Default".into()))
+                    .child(plain_list().child(default_mode))
+                    .child(small_caps_label("Your modes".into()))
+                    .child(if custom_modes.is_empty() {
+                        empty_card("Add a mode to write differently in specific apps or websites.")
+                            .mt_0()
+                    } else {
+                        plain_list().children(custom_modes)
+                    }),
+            ))
             .into_any_element()
     }
 
@@ -8166,28 +8145,20 @@ impl AppWindow {
                 .absolute()
                 .left(position.x)
                 .top(position.y)
-                .w(px(148.0))
+                .w(px(160.0))
                 .p_1()
                 .rounded(px(12.0))
                 .border_1()
                 .border_color(rgba(0xffffff1f))
                 .bg(rgb(POPOVER))
                 .child(
-                    div()
+                    menu_item(Glyph::Trash, "Delete mode…", true)
                         .id("context-delete-mode")
-                        .h(px(30.0))
-                        .px_2()
-                        .flex()
-                        .items_center()
-                        .rounded(px(5.0))
-                        .text_size(px(11.0))
-                        .text_color(rgb(NEGATIVE))
-                        .hover(|item| item.bg(tone(SURFACE_HOVER)))
-                        .child("Delete mode…")
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, _, _, cx| {
                                 this.mode_delete_armed = true;
+                                this.detail_open = true;
                                 this.mode_context_menu = None;
                                 cx.stop_propagation();
                                 cx.notify();
@@ -8310,7 +8281,7 @@ impl AppWindow {
                             }),
                         ))
                         .child(
-                            compact_button("Confirm delete")
+                            compact_button(icon_label(Glyph::Trash, NEGATIVE, "Confirm delete"))
                                 .id("confirm-remove-mode")
                                 .border_1()
                                 .border_color(rgb(DANGER_BORDER))
@@ -8325,7 +8296,7 @@ impl AppWindow {
                         )
                         .into_any_element()
                 } else {
-                    compact_button("Delete mode")
+                    compact_button(icon_label(Glyph::Trash, NEGATIVE, "Delete mode"))
                         .id("remove-selected-mode")
                         .border_1()
                         .border_color(rgb(DANGER_BORDER))
@@ -8355,7 +8326,6 @@ impl AppWindow {
             .child(
                 div()
                     .w_full()
-                    .max_w(px(700.0))
                     .flex()
                     .flex_col()
                     .gap(px(SECTION_GAP))
@@ -8449,7 +8419,7 @@ impl AppWindow {
                             .child(name),
                     )
                     .child(
-                        compact_button("×")
+                        compact_button(glyph(Glyph::Close, 13.0, MUTED))
                             .id(("remove-mode-transformation", target_index))
                             .size(px(28.0))
                             .px_0()
@@ -8524,7 +8494,7 @@ impl AppWindow {
                                 .h(px(24.0))
                                 .px_2()
                                 .text_size(px(10.0))
-                                .child("Add"),
+                                .child(icon_label(Glyph::Plus, TEXT_SOFT, "Add")),
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.update_mode_settings(selection, cx, |mode| {
@@ -8541,7 +8511,7 @@ impl AppWindow {
         let catalog_empty = catalog.is_empty();
         let add = (!catalog_empty).then(|| {
             let button = if self.transformation_picker_open {
-                compact_button("Done")
+                compact_button(icon_label(Glyph::Check, TEXT_SOFT, "Done"))
                     .h(px(28.0))
                     .mr(px(-7.0))
                     .text_size(px(10.0))
@@ -9064,10 +9034,10 @@ impl AppWindow {
                     tracing::warn!(%error, meeting = id, "could not save meeting notes");
                     // Once, not at every letter. The next letter tries again.
                     if !std::mem::replace(&mut this.meeting_notes_unsaved, true) {
-                        crate::notice::show(
+                        crate::notice::show_important(
                             Glyph::Text,
                             "Your meeting notes aren't saved",
-                            "Copy them to a safe place, and check that your Mac has free space.",
+                            "Copy them somewhere safe, then free up space on your Mac",
                         );
                     }
                 }
@@ -9183,6 +9153,7 @@ impl AppWindow {
         match meeting::trash(&id) {
             Ok(()) => {
                 if self.selected_meeting.as_deref() == Some(id.as_str()) {
+                    self.detail_open = false;
                     self.selected_meeting = None;
                     self.meeting_notes_id = None;
                 }
@@ -9543,22 +9514,24 @@ impl AppWindow {
             _ if self.meeting_stop_pending => busy_chip("Saving notes…"),
             Some(MeetingStatus::Transcribing) => busy_chip("Saving notes…"),
             Some(MeetingStatus::Starting) => busy_chip("Starting…"),
-            Some(MeetingStatus::Recording) => glyph_button(Glyph::Power, "Stop & save")
-                .id("stop-meeting")
-                .border_color(rgb(DANGER_BORDER))
-                .bg(rgb(DANGER_SURFACE))
-                .text_color(rgb(NEGATIVE))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.meeting_stop_pending = true;
-                    if let Err(error) = this.meeting_requests.try_send(MeetingRequest::Stop) {
-                        this.meeting_stop_pending = false;
-                        log_meeting_request_error(error);
-                    }
-                    cx.notify();
-                }))
-                .into_any_element(),
+            Some(MeetingStatus::Recording) => {
+                header_button(icon_label(Glyph::Stop, NEGATIVE, "Stop & save"))
+                    .id("stop-meeting")
+                    .border_color(rgb(DANGER_BORDER))
+                    .bg(rgb(DANGER_SURFACE))
+                    .text_color(rgb(NEGATIVE))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.meeting_stop_pending = true;
+                        if let Err(error) = this.meeting_requests.try_send(MeetingRequest::Stop) {
+                            this.meeting_stop_pending = false;
+                            log_meeting_request_error(error);
+                        }
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            }
             _ if self.meeting_refresh_started_ms.is_some() => busy_chip("Starting…"),
-            _ => glyph_button(Glyph::Mic, "Take notes")
+            _ => header_button(icon_label(Glyph::Notes, ON_ACCENT, "Take notes"))
                 .id("start-meeting")
                 .border_color(rgb(ACCENT))
                 .bg(rgb(ACCENT))
@@ -9567,6 +9540,10 @@ impl AppWindow {
                 .on_click(cx.listener(|this, _, _, cx| this.start_meeting_notes(cx)))
                 .into_any_element(),
         };
+        if self.shows_detail() {
+            let detail = self.render_meeting_detail(cx);
+            return self.detail_page("Notetaker", Some(action), detail, cx);
+        }
 
         let query = self
             .meeting_search
@@ -9581,22 +9558,22 @@ impl AppWindow {
                 shown.push(meeting);
             }
         }
+        // Row: padding, icon, text, arrow, and the gaps between them.
+        let text_width = page_width(window) - 2.0 - 36.0 - 16.0 - 14.0 - 28.0;
+        let mut sections: Vec<AnyElement> = Vec::new();
         let mut rows: Vec<AnyElement> = Vec::new();
-        let mut current_day: Option<String> = None;
         for (index, meeting) in shown.iter().enumerate() {
             let day = history_day_label(meeting.created_at_ms);
-            if current_day.as_deref() != Some(day.as_str()) {
-                rows.push(group_heading(day.clone(), None).into_any_element());
-                current_day = Some(day);
-            }
+            let first = rows.is_empty();
+            let last = shown
+                .get(index + 1)
+                .is_none_or(|next| history_day_label(next.created_at_ms) != day);
             let id = meeting.id.clone();
-            let selected = self.selected_meeting.as_deref() == Some(id.as_str());
             let live = meeting.status.is_active();
-            let (icon, tint) = match meeting.status {
-                MeetingStatus::Starting | MeetingStatus::Recording => (Glyph::Mic, TINT_PINK),
-                MeetingStatus::Transcribing => (Glyph::Clock, TINT_ORANGE),
-                MeetingStatus::Failed | MeetingStatus::Interrupted => (Glyph::Text, TINT_GRAY),
-                MeetingStatus::Complete => (Glyph::Text, TINT_INDIGO),
+            let icon = match meeting.status {
+                MeetingStatus::Starting | MeetingStatus::Recording => Glyph::Mic,
+                MeetingStatus::Transcribing => Glyph::Clock,
+                _ => Glyph::Notes,
             };
             let mut meta = format!(
                 "{} · {}",
@@ -9662,53 +9639,42 @@ impl AppWindow {
                                 // Asks first: the detail shows "Move to Trash".
                                 this.selected_meeting = Some(delete_id.clone());
                                 this.meeting_delete_armed = Some(delete_id.clone());
+                                this.detail_open = true;
                                 this.load_selected_meeting();
                                 cx.notify();
                             })),
                     )
             });
             rows.push(
-                list_row(selected)
+                page_row(first, last)
                     .id(("meeting", index))
                     .relative()
                     .group(group)
-                    .flex_row()
-                    .items_center()
-                    .gap(px(10.0))
-                    .child(glyph_badge(icon, 30.0, tint))
+                    .child(glyph(icon, 16.0, if live { NEGATIVE } else { MUTED }))
                     .child(
                         div()
-                            .flex_1()
-                            .min_w(px(0.0))
+                            .w(px(text_width))
+                            .flex_none()
                             .flex()
                             .flex_col()
                             .gap(px(3.0))
                             .child(
-                                div()
-                                    .w_full()
-                                    .overflow_x_hidden()
-                                    .truncate()
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(TEXT))
-                                    .child(meeting.title.clone()),
+                                one_line(meeting.title.clone(), text_width)
+                                    .text_size(px(13.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(TEXT)),
                             )
                             .child(
-                                div()
-                                    .text_size(px(10.5))
-                                    .text_color(rgb(if live {
-                                        NEGATIVE
-                                    } else if selected {
-                                        MUTED
-                                    } else {
-                                        FAINT
-                                    }))
-                                    .child(meta),
+                                one_line(meta, text_width)
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(if live { NEGATIVE } else { MUTED })),
                             ),
                     )
+                    .child(glyph(Glyph::ChevronRight, 14.0, FAINT))
                     .children(hover)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.selected_meeting = Some(id.clone());
+                        this.detail_open = true;
                         this.meeting_tab = if this.meeting_summary_for(&id).is_some() {
                             MeetingTab::Summary
                         } else {
@@ -9720,6 +9686,14 @@ impl AppWindow {
                     }))
                     .into_any_element(),
             );
+            if last {
+                sections.push(small_caps_label(day));
+                sections.push(
+                    plain_list()
+                        .children(std::mem::take(&mut rows))
+                        .into_any_element(),
+                );
+            }
         }
 
         let detect_position = self.meeting_detect_toggle.render_position(window);
@@ -9734,7 +9708,7 @@ impl AppWindow {
                 * 100.0;
             chip(format!("{percent:.0}%")).into_any_element()
         } else {
-            compact_button("Download 28 MB")
+            compact_button(icon_label(Glyph::Download, TEXT_SOFT, "Download 28 MB"))
                 .id("speaker-model-download")
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.download_speaker_model();
@@ -9746,7 +9720,8 @@ impl AppWindow {
         let retention_control = div()
             .relative()
             .child(
-                chip(format!("{} ▾", retention.label()))
+                chip(retention.label())
+                    .child(glyph(Glyph::ChevronDown, 12.0, MUTED))
                     .id("meeting-retention")
                     .cursor_pointer()
                     .hover(|chip| chip.bg(rgb(0x34343a)))
@@ -9815,12 +9790,14 @@ impl AppWindow {
                         .child(detail),
                 )
         };
+        let options_width = page_width(window) - 2.0;
         let options = compact_panel()
             .flex_none()
             .child(
                 div()
                     .id("meeting-detect-setting")
-                    .px_3()
+                    .w(px(options_width))
+                    .px_4()
                     .py(px(10.0))
                     .flex()
                     .items_center()
@@ -9839,7 +9816,8 @@ impl AppWindow {
             )
             .child(
                 div()
-                    .px_3()
+                    .w(px(options_width))
+                    .px_4()
                     .py(px(10.0))
                     .flex()
                     .items_center()
@@ -9855,7 +9833,8 @@ impl AppWindow {
             .child(
                 div()
                     .id("meeting-calendar-setting")
-                    .px_3()
+                    .w(px(options_width))
+                    .px_4()
                     .py(px(10.0))
                     .flex()
                     .items_center()
@@ -9878,7 +9857,8 @@ impl AppWindow {
             )
             .child(
                 div()
-                    .px_3()
+                    .w(px(options_width))
+                    .px_4()
                     .py(px(10.0))
                     .flex()
                     .items_center()
@@ -9894,22 +9874,13 @@ impl AppWindow {
                     .child(speaker_control),
             );
         let list = div()
-            .id("meetings-list")
-            .flex_1()
-            .min_h(px(0.0))
-            .overflow_y_scroll()
-            .rounded(px(PANEL_RADIUS))
-            .border_1()
-            .border_color(tone(LINE))
-            .bg(tone(SURFACE))
+            .w_full()
             .when(
                 self.meetings.is_empty() && self.meetings_error.is_none(),
                 |list| {
                     list.child(
-                        div()
-                            .p_5()
-                            .flex()
-                            .flex_col()
+                        plain_list()
+                            .p_8()
                             .items_center()
                             .gap_2()
                             .child(glyph_badge(Glyph::Text, 36.0, TINT_INDIGO))
@@ -9934,28 +9905,15 @@ impl AppWindow {
             )
             .when(
                 shown.is_empty() && !self.meetings.is_empty() && !query.is_empty(),
-                |list| {
-                    list.child(
-                        div()
-                            .p_5()
-                            .text_size(px(12.0))
-                            .text_color(rgb(MUTED))
-                            .child("No notes match your search."),
-                    )
-                },
+                |list| list.child(empty_card("No notes match your search.")),
             )
             .when_some(self.meetings_error.clone(), |list, error| {
-                list.child(error_message("Meeting notes could not be loaded.", error))
+                list.child(
+                    compact_panel()
+                        .child(error_message("Meeting notes could not be loaded.", error)),
+                )
             })
-            .child(
-                div()
-                    .w(px(PANE_LIST_WIDTH - 2.0))
-                    .p_2()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .children(rows),
-            );
+            .children(sections);
 
         let events = self.todays_events();
         let starting = self.meeting_refresh_started_ms.is_some() || active_status.is_some();
@@ -9977,6 +9935,7 @@ impl AppWindow {
                             let now = now_ms();
                             let soon = event.starts_at_ms <= now + 10 * 60 * 1_000;
                             div()
+                                .w_full()
                                 .flex()
                                 .items_center()
                                 .gap_2()
@@ -10008,21 +9967,24 @@ impl AppWindow {
                                 )
                                 .when(soon && !starting, |row| {
                                     row.child(
-                                        compact_button("Take notes")
-                                            .id(("meeting-today-start", index))
-                                            .flex_none()
-                                            .on_click(cx.listener(|this, _, _, cx| {
+                                        compact_button(icon_label(
+                                            Glyph::Notes,
+                                            TEXT_SOFT,
+                                            "Take notes",
+                                        ))
+                                        .id(("meeting-today-start", index))
+                                        .flex_none()
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
                                                 this.start_meeting_notes(cx)
-                                            })),
+                                            }),
+                                        ),
                                     )
                                 })
                         }),
                 )
         });
-        let search_box = div()
-            .flex_none()
-            .w_full()
-            .child(self.meeting_search.entity.clone());
+        let search_box = self.meeting_search.entity.clone();
 
         let permission_banner = (self.screen_capture_allowed == Some(false)).then(|| {
             compact_panel()
@@ -10055,7 +10017,7 @@ impl AppWindow {
                         )),
                 )
                 .child(
-                    header_button("Allow")
+                    glyph_button(Glyph::Shield, "Allow")
                         .id("meeting-permission")
                         .flex_none()
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -10079,7 +10041,7 @@ impl AppWindow {
                         .items_center()
                         .gap_2()
                         .child(
-                            glyph_button(Glyph::Layers, "Options")
+                            glyph_button(Glyph::Sliders, "Options")
                                 .id("meeting-options")
                                 .when(self.meeting_options_open, |button| {
                                     button.bg(tone(SURFACE_SELECTED))
@@ -10094,60 +10056,30 @@ impl AppWindow {
                         .into_any_element(),
                 ),
             ))
-            .child(
-                pane_body().px_5().pb_5().pt_1().child(
-                    pane_content()
-                        .h_full()
-                        .gap_3()
-                        .when_some(permission_banner, |column, banner| column.child(banner))
-                        .when_some(self.meeting_runtime_error.clone(), |column, error| {
-                            column.child(
-                                compact_panel()
-                                    .flex_none()
-                                    .px_4()
-                                    .py_3()
-                                    .text_size(px(11.5))
-                                    .text_color(rgb(NEGATIVE))
-                                    .child(error),
-                            )
-                        })
-                        .child(
-                            div()
-                                .id("meetings-workspace")
-                                .flex_1()
-                                .min_h(px(0.0))
-                                .flex()
-                                .flex_row()
-                                .gap_4()
-                                .child(
-                                    div()
-                                        .w(px(PANE_LIST_WIDTH))
-                                        .h_full()
-                                        .flex_none()
-                                        .flex()
-                                        .flex_col()
-                                        .gap_3()
-                                        .when(!self.meetings.is_empty(), |column| {
-                                            column.child(search_box)
-                                        })
-                                        .when_some(today_card, |column, card| column.child(card))
-                                        .when(self.meeting_options_open, |column| {
-                                            column.child(options)
-                                        })
-                                        .child(list),
-                                )
-                                .child(
-                                    compact_panel()
-                                        .flex_1()
-                                        .min_w(px(0.0))
-                                        .h_full()
-                                        .flex()
-                                        .flex_col()
-                                        .child(self.render_meeting_detail(cx)),
-                                ),
-                        ),
-                ),
-            )
+            .child(page_list(
+                "meetings-list",
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .when_some(permission_banner, |column, banner| column.child(banner))
+                    .when_some(self.meeting_runtime_error.clone(), |column, error| {
+                        column.child(
+                            compact_panel()
+                                .flex_none()
+                                .px_4()
+                                .py_3()
+                                .text_size(px(11.5))
+                                .text_color(rgb(NEGATIVE))
+                                .child(error),
+                        )
+                    })
+                    .when(self.meeting_options_open, |column| column.child(options))
+                    .when(!self.meetings.is_empty(), |column| column.child(search_box))
+                    .when_some(today_card, |column, card| column.child(card))
+                    .child(list),
+            ))
             .into_any_element()
     }
 
@@ -10169,7 +10101,7 @@ impl AppWindow {
         let finalizing = meeting.status == MeetingStatus::Transcribing
             || (meeting.status == MeetingStatus::Recording && self.meeting_stop_pending);
         let reveal_id = id.clone();
-        let reveal = glyph_button(Glyph::Apps, "Files")
+        let reveal = glyph_button(Glyph::Folder, "Files")
             .id("reveal-meeting-files")
             .on_click(cx.listener(move |_, _, _, _| match meeting::root() {
                 Ok(root) => open_path(&root.join(&reveal_id)),
@@ -10177,7 +10109,11 @@ impl AppWindow {
             }));
         let copy_id = id.clone();
         let copy = glyph_button(
-            Glyph::Copy,
+            if self.meeting_copied {
+                Glyph::Check
+            } else {
+                Glyph::Copy
+            },
             if self.meeting_copied {
                 "Copied"
             } else {
@@ -10204,7 +10140,7 @@ impl AppWindow {
             .filter(|(exported, _)| *exported == id)
             .map(|(_, result)| result.is_ok());
         let export = glyph_button(
-            Glyph::Text,
+            Glyph::Download,
             match exported {
                 Some(true) => "Saved to Downloads",
                 Some(false) => "Export failed",
@@ -10220,7 +10156,6 @@ impl AppWindow {
         let asking = self.meeting_ask_job.is_some();
         let ask_bar = div()
             .flex_none()
-            .px_4()
             .py_3()
             .border_t_1()
             .border_color(tone(LINE))
@@ -10237,7 +10172,7 @@ impl AppWindow {
             .child(if asking {
                 busy_chip("Thinking…")
             } else {
-                header_button("Ask")
+                glyph_button(Glyph::Send, "Ask")
                     .id("meeting-ask")
                     .flex_none()
                     .on_click(cx.listener(|this, _, _, cx| this.ask_about_meeting(cx)))
@@ -10262,7 +10197,7 @@ impl AppWindow {
                             })),
                     )
                     .child(
-                        glyph_button(Glyph::Trash, "Move to Trash")
+                        header_button(icon_label(Glyph::Trash, NEGATIVE, "Move to Trash"))
                             .id("confirm-delete-meeting")
                             .border_color(rgb(DANGER_BORDER))
                             .bg(rgb(DANGER_SURFACE))
@@ -10312,7 +10247,7 @@ impl AppWindow {
             MeetingTab::Notes => div()
                 .flex_1()
                 .min_h(px(0.0))
-                .p_5()
+                .py_5()
                 .flex()
                 .flex_col()
                 .gap_2()
@@ -10373,8 +10308,6 @@ impl AppWindow {
             .flex_col()
             .child(
                 div()
-                    .px_6()
-                    .pt_5()
                     .pb_3()
                     .flex()
                     .flex_col()
@@ -10478,7 +10411,7 @@ impl AppWindow {
                                     .items_center()
                                     .gap_3()
                                     .child(
-                                        header_button("Transcribe again")
+                                        glyph_button(Glyph::Redo, "Transcribe again")
                                             .id("meeting-transcribe-again")
                                             .flex_none()
                                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -10507,7 +10440,7 @@ impl AppWindow {
                             .when(permission, |header| {
                                 header.child(
                                     div().flex().child(
-                                        header_button("Allow Hello to hear calls")
+                                        glyph_button(Glyph::Shield, "Allow Hello to hear calls")
                                             .id("meeting-failure-permission")
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 request_screen_capture_access();
@@ -10521,7 +10454,6 @@ impl AppWindow {
             )
             .child(
                 div()
-                    .px_6()
                     .flex()
                     .gap_5()
                     .border_b_1()
@@ -10588,7 +10520,7 @@ impl AppWindow {
                 )
         };
         let summarize_button = |label: &'static str| {
-            header_button(label)
+            glyph_button(Glyph::Sparkles, label)
                 .id("meeting-summarize")
                 .on_click(cx.listener(|this, _, _, cx| this.summarize_meeting(cx)))
         };
@@ -10660,7 +10592,7 @@ impl AppWindow {
                             ),
                     )
                     .child(
-                        header_button("Open Dictation settings")
+                        glyph_button(Glyph::Gear, "Open Dictation settings")
                             .id("meeting-open-polish")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.select_pane(Pane::Settings, cx);
@@ -10746,7 +10678,6 @@ impl AppWindow {
             .min_h(px(0.0))
             .overflow_y_scroll()
             .track_scroll(&self.meeting_summary_scroll)
-            .px_6()
             .pb_5()
             .child(body)
             .into_any_element()
@@ -11031,11 +10962,17 @@ impl AppWindow {
                         .child(person(Glyph::People, tint, speaker.label(), detail))
                         .when(!editing, |line| {
                             line.child(
-                                compact_button(if current.is_some() { "Rename" } else { "Name" })
-                                    .id(("name-speaker", id as usize))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                compact_button(icon_label(
+                                    Glyph::Pencil,
+                                    TEXT_SOFT,
+                                    if current.is_some() { "Rename" } else { "Name" },
+                                ))
+                                .id(("name-speaker", id as usize))
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
                                         this.edit_speaker(id, current.clone(), cx);
-                                    })),
+                                    },
+                                )),
                             )
                         }),
                 );
@@ -11058,7 +10995,7 @@ impl AppWindow {
                                 }),
                             ))
                             .child(
-                                compact_button("Save")
+                                compact_button(icon_label(Glyph::Check, ON_ACCENT, "Save"))
                                     .id("save-speaker-name")
                                     .bg(rgb(ACCENT))
                                     .text_color(rgb(0xffffff))
@@ -11121,7 +11058,6 @@ impl AppWindow {
             .flex_1()
             .min_h(px(0.0))
             .overflow_y_scroll()
-            .px_6()
             .py_4()
             .flex()
             .flex_col()
@@ -11253,7 +11189,6 @@ impl AppWindow {
             .min_h(px(0.0))
             .overflow_y_scroll()
             .track_scroll(&self.meeting_transcript_scroll)
-            .px_6()
             .py_5()
             .child(content)
             .into_any_element()
@@ -11339,18 +11274,22 @@ impl AppWindow {
         let commands_toggle_control = if self.pending_microphone_policy
             == Some(MicrophonePolicyChange::KeepReadyAndEnableCommands)
         {
-            compact_button("Keep Microphone Ready & Enable Commands")
-                .id("confirm-enable-commands")
-                .on_click(cx.listener(|this, _, _, cx| {
-                    cx.stop_propagation();
-                    if let Err(error) = this.update_microphone_policy(
-                        MicrophonePolicyChange::KeepReadyAndEnableCommands,
-                        cx,
-                    ) {
-                        tracing::error!(%error, "could not update microphone policy");
-                    }
-                }))
-                .into_any_element()
+            compact_button(icon_label(
+                Glyph::Mic,
+                TEXT_SOFT,
+                "Keep Microphone Ready & Enable Commands",
+            ))
+            .id("confirm-enable-commands")
+            .on_click(cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                if let Err(error) = this.update_microphone_policy(
+                    MicrophonePolicyChange::KeepReadyAndEnableCommands,
+                    cx,
+                ) {
+                    tracing::error!(%error, "could not update microphone policy");
+                }
+            }))
+            .into_any_element()
         } else {
             div()
                 .flex()
@@ -11394,6 +11333,16 @@ impl AppWindow {
             )
             .into_any_element();
         let context_label = self.current_context_label();
+        if self.shows_detail() {
+            let selected = self.selected_command.clone();
+            let detail = div()
+                .id("command-detail")
+                .size_full()
+                .overflow_y_scroll()
+                .child(self.render_command_detail(selected.as_deref(), &context_label))
+                .into_any_element();
+            return self.detail_page("Commands", None, detail, cx);
+        }
         let query = self
             .command_search
             .entity
@@ -11414,15 +11363,10 @@ impl AppWindow {
                 tasks.push(task);
             }
         }
-        let effective_selected = self
-            .selected_command
-            .clone()
-            .filter(|id| visible.iter().any(|index| self.commands[*index].id == *id))
-            .or_else(|| {
-                visible
-                    .first()
-                    .map(|index| self.commands[*index].id.clone())
-            });
+        // Row: padding, icon, phrase, description, arrow, and the gaps between them.
+        let room = page_width(window) - 2.0 - 36.0 - 16.0 - 14.0 - 42.0;
+        let phrase_width = room * 0.45;
+        let description_width = room - phrase_width;
         let mut groups: Vec<AnyElement> = Vec::new();
         for task in tasks {
             let members: Vec<usize> = visible
@@ -11430,55 +11374,42 @@ impl AppWindow {
                 .copied()
                 .filter(|index| self.commands[*index].task == task)
                 .collect();
-            groups.push(group_heading(task.clone(), Some(members.len())).into_any_element());
-            let (task_glyph, task_tint) = command_group_style(&task);
-            groups.extend(members.into_iter().map(|index| {
-                let command = self.commands[index].clone();
-                let command_id = command.id.clone();
-                let selected = effective_selected.as_deref() == Some(command_id.as_str());
-                list_row(selected)
-                    .id(("command", index))
-                    .flex_row()
-                    .items_center()
-                    .gap(px(10.0))
-                    .child(glyph_badge(task_glyph, 26.0, task_tint))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.0))
-                            .child(
-                                div()
-                                    .w_full()
-                                    .overflow_x_hidden()
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(TEXT))
-                                    .truncate()
-                                    .child(command.phrase),
-                            )
-                            .child(
-                                div()
-                                    .w_full()
-                                    .overflow_x_hidden()
-                                    .text_size(px(10.5))
-                                    .text_color(rgb(if selected { MUTED } else { FAINT }))
-                                    .truncate()
-                                    .child(command.description),
-                            ),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.selected_command = Some(command_id.clone());
-                        cx.notify();
-                    }))
-                    .into_any_element()
-            }));
+            let count = members.len();
+            groups.push(small_caps_label(format!("{task} \u{b7} {count}")));
+            let (task_glyph, _) = command_group_style(&task);
+            let rows: Vec<AnyElement> = members
+                .into_iter()
+                .enumerate()
+                .map(|(position, index)| {
+                    let command = self.commands[index].clone();
+                    let command_id = command.id.clone();
+                    page_row(position == 0, position + 1 == count)
+                        .id(("command", index))
+                        .child(glyph(task_glyph, 16.0, MUTED))
+                        .child(
+                            one_line(command.phrase, phrase_width)
+                                .text_size(px(13.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(TEXT)),
+                        )
+                        .child(
+                            one_line(command.description, description_width)
+                                .text_size(px(12.5))
+                                .text_color(rgb(MUTED)),
+                        )
+                        .child(glyph(Glyph::ChevronRight, 14.0, FAINT))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.selected_command = Some(command_id.clone());
+                            this.detail_open = true;
+                            cx.notify();
+                        }))
+                        .into_any_element()
+                })
+                .collect();
+            groups.push(plain_list().children(rows).into_any_element());
         }
 
         let no_commands = groups.is_empty();
-        let commands_list_width = PANE_LIST_WIDTH;
         let commands_off = !self.settings.commands_enabled;
         let off_banner = commands_off.then(|| {
             compact_panel()
@@ -11517,77 +11448,30 @@ impl AppWindow {
                 "Phrases you can say to control your Mac hands-free.",
                 Some(commands_control),
             ))
-            .child(
-                pane_body().px_5().pb_5().pt_1().child(
-                    pane_content()
-                        .gap_3()
-                        .when_some(last_error, |column, error| {
-                            column.child(
-                                compact_panel().flex_none().child(error_message(
-                                    "Personal commands are not loading.",
-                                    error,
-                                )),
-                            )
-                        })
-                        .when_some(off_banner, |column, banner| column.child(banner))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_h(px(0.0))
-                                .flex()
-                                .gap_4()
-                                .child(
-                                    div()
-                                        .w(px(commands_list_width))
-                                        .h_full()
-                                        .flex_none()
-                                        .flex()
-                                        .flex_col()
-                                        .gap_2()
-                                        .child(
-                                            div()
-                                                .flex_none()
-                                                .child(self.command_search.entity.clone()),
-                                        )
-                                        .child(
-                                            compact_panel()
-                                                .id("commands-list")
-                                                .flex_1()
-                                                .min_h(px(0.0))
-                                                .overflow_y_scroll()
-                                                .when(no_commands, |card| {
-                                                    card.child(empty_message(if query.is_empty() {
-                                                        "No commands yet."
-                                                    } else {
-                                                        "No matching commands."
-                                                    }))
-                                                })
-                                                .child(
-                                                    div()
-                                                        .w(px(commands_list_width - 2.0))
-                                                        .p_2()
-                                                        .flex()
-                                                        .flex_col()
-                                                        .gap_1()
-                                                        .children(groups),
-                                                ),
-                                        ),
-                                )
-                                .child(
-                                    compact_panel()
-                                        .id("command-detail")
-                                        .flex_1()
-                                        .min_w(px(0.0))
-                                        .h_full()
-                                        .overflow_y_scroll()
-                                        .child(self.render_command_detail(
-                                            effective_selected.as_deref(),
-                                            &context_label,
-                                        )),
-                                ),
-                        ),
-                ),
-            )
+            .child(page_list(
+                "commands-list",
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .when_some(last_error, |column, error| {
+                        column.child(
+                            compact_panel()
+                                .mb_3()
+                                .child(error_message("Personal commands are not loading.", error)),
+                        )
+                    })
+                    .when_some(off_banner, |column, banner| column.child(banner.mb_3()))
+                    .child(self.command_search.entity.clone())
+                    .when(no_commands, |column| {
+                        column.child(empty_card(if query.is_empty() {
+                            "No commands yet."
+                        } else {
+                            "No matching commands."
+                        }))
+                    })
+                    .children(groups),
+            ))
             .into_any_element()
     }
 
@@ -11607,7 +11491,7 @@ impl AppWindow {
         };
         let aliases = command.aliases.clone();
         div()
-            .p_6()
+            .pb_8()
             .flex()
             .flex_col()
             .gap_5()
@@ -11733,7 +11617,7 @@ impl AppWindow {
     }
 
     fn render_activity(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let refresh = header_button("Refresh")
+        let refresh = glyph_button(Glyph::Redo, "Refresh")
             .id("refresh-activity")
             .on_click(cx.listener(|this, _, _, cx| {
                 this.reload_events();
@@ -11946,9 +11830,9 @@ impl AppWindow {
         const SLIDER_WIDTH: f32 = 360.0;
         // The page panel sits 8 px in from the window's right edge, with a 1 px border.
         let available =
-            (f32::from(window.viewport_size().width) - self.sidebar_width() - 10.0 - 64.0).max(0.0);
+            (f32::from(window.viewport_size().width) - SIDEBAR_WIDTH - 10.0 - 64.0).max(0.0);
         let content_width = available.min(PANE_CONTENT_WIDTH);
-        let slider_left = self.sidebar_width() + 1.0 + 32.0 + (available - content_width) / 2.0;
+        let slider_left = SIDEBAR_WIDTH + 1.0 + 32.0 + (available - content_width) / 2.0;
         self.set_hud_control(control, (pointer_x - slider_left) / SLIDER_WIDTH, cx);
     }
 
@@ -12184,16 +12068,19 @@ impl AppWindow {
             .child(pane_header_with_action(
                 "HUD Lab",
                 Some(
-                    header_button(if copied { "Copied" } else { "Copy preset" })
-                        .id("copy-hud-preset")
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Ok(mut clipboard) = arboard::Clipboard::new() {
-                                let _ = clipboard.set_text(this.hud_preset());
-                                this.hud_copied = true;
-                                cx.notify();
-                            }
-                        }))
-                        .into_any_element(),
+                    glyph_button(
+                        if copied { Glyph::Check } else { Glyph::Copy },
+                        if copied { "Copied" } else { "Copy preset" },
+                    )
+                    .id("copy-hud-preset")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Ok(mut clipboard) = arboard::Clipboard::new() {
+                            let _ = clipboard.set_text(this.hud_preset());
+                            this.hud_copied = true;
+                            cx.notify();
+                        }
+                    }))
+                    .into_any_element(),
                 ),
             ))
             .child(
@@ -12380,7 +12267,7 @@ impl AppWindow {
             Pane::Transforms => self.render_transforms(window, cx),
             Pane::Typing => self.render_typing(window, cx),
             Pane::Activity => self.render_activity(cx),
-            Pane::History => self.render_history(cx),
+            Pane::History => self.render_history(window, cx),
             Pane::Modes => self.render_modes(window, cx),
             Pane::Settings => self.render_settings(window, cx),
             Pane::General => self.render_general(window, cx),
@@ -12431,6 +12318,9 @@ impl Render for AppWindow {
                 } else if this.pane.is_sheet() {
                     cx.stop_propagation();
                     this.close_settings_sheet(cx);
+                } else if this.shows_detail() {
+                    cx.stop_propagation();
+                    this.close_detail(cx);
                 }
             }))
             .on_mouse_down(
@@ -12445,10 +12335,7 @@ impl Render for AppWindow {
             // The page is drawn over the title bar, so a double-click there reaches Hello, not
             // macOS. Do what the Mac is set to do (Zoom unless changed in Desktop & Dock).
             .on_mouse_down(MouseButton::Left, |event: &MouseDownEvent, window, _| {
-                if event.click_count == 2
-                    && event.position.y < px(TITLE_BAR_HEIGHT)
-                    && !on_title_bar_button(event.position, window.viewport_size())
-                {
+                if event.click_count == 2 && event.position.y < px(TITLE_BAR_HEIGHT) {
                     window.titlebar_double_click();
                 }
             })
@@ -12602,25 +12489,16 @@ impl Render for AppWindow {
             .on_action(cx.listener(|this, _: &LanguageBangla, _, cx| {
                 this.choose_language(LanguageRouting::Second, cx)
             }))
-            .children((!self.sidebar_hidden).then(|| self.render_navigation(cx)))
-            .child(self.render_top_bar(cx))
+            .child(self.render_navigation(cx))
             .children(self.render_history_undo(cx))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .mt(px(TOP_BAR_HEIGHT))
-                    .mb(px(8.0))
-                    .mr(px(8.0))
-                    .when(self.sidebar_hidden, |panel| panel.ml(px(8.0)))
+                    .mt(px(PAGE_TOP))
                     .flex()
                     .flex_col()
                     .overflow_hidden()
-                    // The page sits in a recessed, rounded panel beside the sidebar.
-                    .rounded(px(12.0))
-                    .border_1()
-                    .border_color(tone(LINE))
-                    .bg(tone(crate::desktop_ui::CONTENT))
                     .children(model_notice)
                     .when_some(self.settings_load_error.clone(), |column, error| {
                         column.child(
@@ -13366,26 +13244,27 @@ fn bangla_digits_index(choice: BanglaDigits) -> usize {
         .unwrap_or(0)
 }
 
-/// Width of the text column in a history row: the list column minus its
-/// padding and the row padding.
-const HISTORY_ROW_TEXT_WIDTH: f32 = PANE_LIST_WIDTH - 2.0 - 16.0 - 24.0;
+/// Room for the app's icon and name in a History row.
+const HISTORY_APP_WIDTH: f32 = 128.0;
 /// Apps offered in History's filter menu, most used first.
 const HISTORY_FILTER_APPS: usize = 8;
-/// About what two lines of a History row hold, less what wrapping at words loses.
-const HISTORY_PREVIEW_CHARS: usize = 66;
 /// How many of the newest dictations Home lists.
 const HOME_RECENT_ENTRIES: usize = 30;
+/// About how many characters two lines of a History row hold, less what wrapping at words loses.
+fn history_preview_chars(width: f32) -> usize {
+    ((width / 7.0) * 2.0 - 10.0).max(40.0) as usize
+}
 
 /// A History row's text: one line of words, shortened at a word with "…" so the two
 /// visible lines never stop in the middle of a word.
-fn history_preview(text: &str) -> String {
+fn history_preview(text: &str, limit: usize) -> String {
     let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if flat.chars().count() <= HISTORY_PREVIEW_CHARS {
+    if flat.chars().count() <= limit {
         return flat;
     }
     let cut = flat
         .char_indices()
-        .nth(HISTORY_PREVIEW_CHARS)
+        .nth(limit)
         .map_or(flat.len(), |(index, _)| index);
     let head = &flat[..cut];
     let head = match head.rfind(' ') {
@@ -13627,7 +13506,7 @@ fn format_count(count: usize) -> String {
 
 /// Hello's release number, shown in the app and used for updates. Keep it equal to
 /// CFBundleShortVersionString in app/Info.plist and the version in Cargo.toml.
-pub(crate) const APP_VERSION: &str = "1.1.6";
+pub(crate) const APP_VERSION: &str = "1.2.0";
 
 /// Hello's logo for the top of the sidebar: the app icon's body without its shadow margin
 /// (`branding/make-icon.py` draws it). Decoded once and shared, so the window doesn't redo
@@ -13692,32 +13571,6 @@ fn profile_initials(name: &str) -> String {
     } else {
         initials
     }
-}
-
-/// Whether a point in the title bar is on one of Hello's buttons there (the sidebar
-/// button by the window buttons, the avatar on the right), so clicking it twice quickly
-/// doesn't also zoom the window.
-fn on_title_bar_button(position: gpui::Point<Pixels>, viewport: Size<Pixels>) -> bool {
-    let x = f32::from(position.x);
-    let sidebar_button = (68.0..=100.0).contains(&x);
-    let avatar = x >= f32::from(viewport.width) - 46.0;
-    sidebar_button || avatar
-}
-
-/// The small square button that hides or shows the sidebar.
-fn sidebar_toggle_button(id: &'static str) -> gpui::Stateful<Div> {
-    div()
-        .id(id)
-        .size(px(24.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(6.0))
-        .hover(|button| button.bg(rgb(crate::desktop_ui::NAV_HOVER)))
-        .child(crate::desktop_ui::navigation_icon(
-            NavigationIcon::Sidebar,
-            false,
-        ))
 }
 
 /// Opens a web address or a folder with the Mac's default app.
@@ -14528,6 +14381,53 @@ fn plain_list() -> Div {
         .overflow_hidden()
 }
 
+/// The width of a page's one column in this window.
+fn page_width(window: &Window) -> f32 {
+    (f32::from(window.viewport_size().width) - SIDEBAR_WIDTH - 64.0).min(PANE_CONTENT_WIDTH)
+}
+
+/// A page's scrolling column below its header.
+fn page_list(id: &'static str, content: Div) -> AnyElement {
+    div()
+        .id(id)
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .child(
+            div()
+                .w_full()
+                .px_8()
+                .pb(px(40.0))
+                .flex()
+                .justify_center()
+                .child(content.max_w(px(PANE_CONTENT_WIDTH))),
+        )
+        .into_any_element()
+}
+
+/// What a page says when its list is empty.
+fn empty_card(message: &'static str) -> Div {
+    plain_list()
+        .mt(px(8.0))
+        .px_4()
+        .py(px(28.0))
+        .items_center()
+        .text_size(px(13.0))
+        .text_color(rgb(MUTED))
+        .child(message)
+}
+
+/// Text on one line of a known width, ending in "\u{2026}" when it is longer.
+fn one_line(text: impl Into<SharedString>, width: f32) -> Div {
+    div()
+        .w(px(width))
+        .flex_none()
+        .overflow_hidden()
+        .line_clamp(1)
+        .text_ellipsis()
+        .child(text.into())
+}
+
 /// A stat card: a big number and a small-caps label. Callers may add lines below.
 fn stat_card(value: String, label: &'static str) -> Div {
     compact_panel()
@@ -14803,10 +14703,9 @@ fn advance_highlight(current: usize, direction: i32, count: usize) -> usize {
 
 fn mode_row(
     icon: Glyph,
-    tint: u32,
     title: impl Into<String>,
     subtitle: impl Into<String>,
-    selected: bool,
+    (first, last): (bool, bool),
     applications: &[String],
     browser_hosts: &[String],
     catalog: &ApplicationCatalogState,
@@ -14824,8 +14723,8 @@ fn mode_row(
             div()
                 .w_full()
                 .overflow_x_hidden()
-                .text_size(px(12.5))
-                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(13.5))
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(TEXT))
                 .truncate()
                 .child(title),
@@ -14838,19 +14737,17 @@ fn mode_row(
                 div()
                     .w_full()
                     .overflow_x_hidden()
-                    .text_size(px(10.5))
-                    .text_color(rgb(if selected { MUTED } else { FAINT }))
+                    .text_size(px(12.0))
+                    .text_color(rgb(MUTED))
                     .truncate()
                     .child(subtitle),
             )
         });
-    list_row(selected)
-        .min_h(px(54.0))
-        .flex_row()
-        .items_center()
-        .gap(px(10.0))
-        .child(glyph_badge(icon, 30.0, tint))
+    page_row(first, last)
+        .min_h(px(60.0))
+        .child(glyph(icon, 16.0, MUTED))
         .child(text)
+        .child(glyph(Glyph::ChevronRight, 14.0, FAINT))
 }
 
 /// Each custom mode keeps a stable colour by position.
@@ -15106,6 +15003,13 @@ const fn permission_action_label(action: PermissionAction) -> &'static str {
         PermissionAction::OpenMicrophoneSettings => "Open Settings",
         PermissionAction::OpenInputMonitoringSettings
         | PermissionAction::OpenAccessibilitySettings => "Grant Access",
+    }
+}
+
+const fn permission_action_icon(action: PermissionAction) -> Glyph {
+    match action {
+        PermissionAction::OpenMicrophoneSettings => Glyph::Gear,
+        _ => Glyph::Shield,
     }
 }
 
@@ -15589,9 +15493,9 @@ impl AppWindow {
                 })
         };
         let save = compact_button(if editing {
-            "Save changes"
+            icon_label(Glyph::Check, ON_ACCENT, "Save changes")
         } else {
-            "Add to dictionary"
+            icon_label(Glyph::Plus, ON_ACCENT, "Add to dictionary")
         })
         .id("dictionary-save")
         .bg(rgb(ACCENT))
@@ -16106,7 +16010,7 @@ impl AppWindow {
                                         cx.notify();
                                     }),
                                 ))
-                                .child(header_button("Save").id("transform-save").on_click(
+                                .child(glyph_button(Glyph::Check, "Save").id("transform-save").on_click(
                                     cx.listener(|this, _, _, cx| this.save_transform(cx)),
                                 )),
                         )
@@ -16211,7 +16115,7 @@ impl AppWindow {
                             .child("Transforms use the AI model. Turn on AI polish in Settings › Dictation first."),
                     )
                     .child(
-                        header_button("Open Dictation settings")
+                        glyph_button(Glyph::Gear, "Open Dictation settings")
                             .id("transforms-open-polish")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.select_pane(Pane::Settings, cx)
@@ -16297,7 +16201,7 @@ impl AppWindow {
                                         )
                                         .when(customised, |row| {
                                             row.child(
-                                                compact_button("Reset to defaults")
+                                                compact_button(icon_label(Glyph::Reset, TEXT_SOFT, "Reset to defaults"))
                                                     .id("transforms-reset")
                                                     .on_click(cx.listener(|this, _, _, cx| {
                                                         this.transform_editing = None;
@@ -16813,20 +16717,29 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn title_bar_buttons_do_not_zoom_the_window() {
-        let viewport = gpui::size(px(1040.0), px(700.0));
-        let at = |x: f32| gpui::point(px(x), px(14.0));
-        assert!(on_title_bar_button(at(84.0), viewport), "sidebar button");
-        assert!(on_title_bar_button(at(1020.0), viewport), "avatar");
-        assert!(
-            !on_title_bar_button(at(400.0), viewport),
-            "empty title bar zooms"
-        );
-        assert!(
-            !on_title_bar_button(at(30.0), viewport),
-            "window buttons are macOS's"
-        );
+    #[gpui::test]
+    fn sidebar_icon_buttons_say_their_name_on_hover(cx: &mut gpui::TestAppContext) {
+        struct Footer;
+
+        impl Render for Footer {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(
+                    sidebar_icon_button(NavigationIcon::Preferences, false)
+                        .debug_selector(|| "settings-button".into())
+                        .id("settings")
+                        .tooltip(hint("Settings")),
+                )
+            }
+        }
+
+        let (_, cx) = cx.add_window_view(|_, _| Footer);
+        cx.run_until_parked();
+        let button = cx.debug_bounds("settings-button").unwrap();
+        assert!(cx.debug_bounds("hint").is_none());
+        cx.simulate_mouse_move(button.center(), None, GpuiModifiers::default());
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("hint").is_some());
     }
     use crate::personal_commands::StatusExecution;
 
@@ -16855,6 +16768,37 @@ mod tests {
             window,
             cx,
         )
+    }
+
+    #[gpui::test]
+    fn an_item_opens_on_its_own_page_and_goes_back_to_the_list(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(editor_fixture);
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.select_pane(Pane::Modes, cx);
+                assert!(!view.shows_detail(), "a page opens on its list");
+                view.detail_open = true;
+                assert!(view.shows_detail());
+
+                // Settings open over the page and leave it as it was.
+                view.select_pane(Pane::General, cx);
+                view.close_settings_sheet(cx);
+                assert!(view.shows_detail());
+
+                view.close_detail(cx);
+                assert!(!view.shows_detail());
+
+                // Another page starts on its own list.
+                view.detail_open = true;
+                view.select_pane(Pane::History, cx);
+                assert!(!view.detail_open);
+
+                // An item that is gone falls back to the list.
+                view.detail_open = true;
+                view.selected_history = Some(u64::MAX);
+                assert!(!view.shows_detail());
+            })
+        });
     }
 
     #[gpui::test]
@@ -17225,11 +17169,11 @@ mod tests {
 
     #[test]
     fn history_rows_stop_at_a_word() {
-        assert_eq!(history_preview("Make it\nlife."), "Make it life.");
+        assert_eq!(history_preview("Make it\nlife.", 66), "Make it life.");
         let long = "Make sure all the company you know, like every product we add based on the company and its brand";
-        let preview = history_preview(long);
+        let preview = history_preview(long, 66);
         assert!(preview.ends_with('\u{2026}'));
-        assert!(preview.chars().count() <= HISTORY_PREVIEW_CHARS + 1);
+        assert!(preview.chars().count() <= 67);
         let shown = preview.trim_end_matches('\u{2026}');
         assert!(long.starts_with(shown));
         assert_eq!(long.as_bytes()[shown.len()], b' ', "cut between words");
@@ -17616,11 +17560,11 @@ mod tests {
             vec![
                 Pane::Home,
                 Pane::Meetings,
+                Pane::History,
                 Pane::Profile,
                 Pane::Dictionary,
                 Pane::Snippets,
                 Pane::Transforms,
-                Pane::History,
                 Pane::Modes,
                 Pane::Commands,
                 Pane::Typing,
@@ -17634,17 +17578,36 @@ mod tests {
     }
 
     #[test]
+    fn the_sidebar_lists_its_pages_in_groups() {
+        let mut groups: Vec<(&str, Vec<&str>)> = Vec::new();
+        for pane in Pane::all(false).into_iter().filter(|pane| !pane.is_sheet()) {
+            match groups.last_mut() {
+                Some((group, pages)) if *group == pane.group() => pages.push(pane.label()),
+                _ => groups.push((pane.group(), vec![pane.label()])),
+            }
+        }
+        assert_eq!(
+            groups,
+            [
+                ("Overview", vec!["Home", "Notetaker", "History", "Insights"]),
+                ("Your words", vec!["Dictionary", "Snippets"]),
+                ("Tools", vec!["Transforms", "Modes", "Commands", "Typing"]),
+            ]
+        );
+    }
+
+    #[test]
     fn developer_navigation_appends_developer_panes_in_order() {
         assert_eq!(
             Pane::all(true),
             vec![
                 Pane::Home,
                 Pane::Meetings,
+                Pane::History,
                 Pane::Profile,
                 Pane::Dictionary,
                 Pane::Snippets,
                 Pane::Transforms,
-                Pane::History,
                 Pane::Modes,
                 Pane::Commands,
                 Pane::Typing,

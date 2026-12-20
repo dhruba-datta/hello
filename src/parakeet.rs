@@ -1063,10 +1063,10 @@ fn finish_output(
                     }
                     if let Err(error) = pasted {
                         if !matches!(target, TranscriptionTarget::Service) {
-                            crate::notice::show(
+                            crate::notice::show_important(
                                 crate::desktop_ui::Glyph::Copy,
                                 "Couldn't paste here",
-                                "Your dictation is saved. Paste it with Paste last dictation, or copy it from History.",
+                                "Your dictation is saved. Copy it from History",
                             );
                         }
                         return Err(error.to_string());

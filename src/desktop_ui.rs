@@ -1,6 +1,6 @@
 use gpui::{
-    AnyElement, Div, ElementId, FontWeight, IntoElement, Rgba, Stateful, WindowAppearance, div,
-    prelude::*, px,
+    AnyElement, AnyView, App, Context, Div, ElementId, FontWeight, IntoElement, Rgba, Stateful,
+    Window, WindowAppearance, div, prelude::*, px,
 };
 
 use gpui::{Image, ImageFormat, img};
@@ -130,11 +130,12 @@ pub(crate) fn light_variant(hex: u32) -> u32 {
     match hex {
         // Backgrounds: window, sidebar, sheets.
         0x1c1c1e => 0xf5f5f7,
-        0x1e1e20 => 0xe9e9ec,
+        0x151517 => 0xf4f4f6,
+        0x222225 => 0xffffff,
         0x161618 => 0xfbfbfc,
-        0x2e2e33 => 0xd9d9de,
-        0x29292e => 0xe0e0e5,
-        0x19191c => 0xebebf0,
+        0x343439 => 0xe4e4e9,
+        0x29292e => 0xeeeef2,
+        0x19191c => 0xf4f4f7,
         0x22212f => 0xf0f0f5,
         0x18181b => 0xe9e9ee,
         0x1f1f22 => 0xfafafc,
@@ -150,6 +151,8 @@ pub(crate) fn light_variant(hex: u32) -> u32 {
         0x37373d => 0xdedee4,
         0x323238 => 0xdedee3,
         0x2f2f36 => 0xdcdce3,
+        // Buttons and chips, which also sit straight on the page.
+        0x2c2c31 | 0x2b2b30 => 0xe5e5ea,
         0x3b3b44 => 0xcdcdd6,
         0x25252b => 0xe3e3e9,
         // Tinted surfaces.
@@ -219,7 +222,6 @@ pub(crate) enum NavigationIcon {
     Account,
     Preferences,
     Help,
-    Sidebar,
 }
 
 impl NavigationIcon {
@@ -242,9 +244,9 @@ impl NavigationIcon {
             Self::Sounds => {
                 r#"<path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><path d="M16 9a5 5 0 0 1 0 6"/><path d="M19.364 18.364a9 9 0 0 0 0-12.728"/>"#
             }
-            // Wand.
+            // Layers.
             Self::Modes => {
-                r#"<path d="m21.64 3.64-1.28-1.28a1.21 1.21 0 0 0-1.72 0L2.36 18.64a1.21 1.21 0 0 0 0 1.72l1.28 1.28a1.2 1.2 0 0 0 1.72 0L21.64 5.36a1.2 1.2 0 0 0 0-1.72"/><path d="m14 7 3 3"/><path d="M5 6v4"/><path d="M19 14v4"/><path d="M10 2v2"/><path d="M7 8H3"/><path d="M21 16h-4"/><path d="M11 3H9"/>"#
+                r#"<path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"/><path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12"/><path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17"/>"#
             }
             // Terminal.
             Self::Commands => {
@@ -254,45 +256,41 @@ impl NavigationIcon {
             Self::Typing => {
                 r#"<path d="M10 8h.01"/><path d="M12 12h.01"/><path d="M14 8h.01"/><path d="M16 12h.01"/><path d="M18 8h.01"/><path d="M6 8h.01"/><path d="M7 16h10"/><path d="M8 12h.01"/><rect width="20" height="16" x="2" y="4" rx="2"/>"#
             }
-            // Open book.
             // Sparkles.
             Self::Transforms => {
                 r#"<path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/><path d="M20 3v4"/><path d="M22 5h-4"/>"#
             }
-            // Scissors.
+            // Speech bubble with text.
             Self::Snippets => {
-                r#"<circle cx="6" cy="6" r="3"/><path d="M8.12 8.12 12 12"/><path d="M20 4 8.12 15.88"/><circle cx="6" cy="18" r="3"/><path d="M14.8 14.8 20 20"/>"#
+                r#"<path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"/><path d="M7 11h10"/><path d="M7 15h6"/><path d="M7 7h8"/>"#
             }
+            // Book with a letter.
             Self::Dictionary => {
-                r#"<path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/>"#
+                r#"<path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20"/><path d="m8 13 4-7 4 7"/><path d="M9.1 11h5.7"/>"#
             }
             // Clock turning back.
             Self::History => {
                 r#"<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/>"#
             }
-            // House.
+            // House with a step.
             Self::Home => {
-                r#"<path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>"#
+                r#"<path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 17h6"/>"#
             }
-            // Bar chart.
-            Self::Insights => {
-                r#"<path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/>"#
+            // Rising bars.
+            Self::Insights => r#"<path d="M5 21v-6"/><path d="M12 21V9"/><path d="M19 21V3"/>"#,
+            // Notebook with a pen.
+            Self::Meetings => {
+                r#"<path d="M13.4 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7.4"/><path d="M2 6h4"/><path d="M2 10h4"/><path d="M2 14h4"/><path d="M2 18h4"/><path d="M21.378 5.626a1 1 0 1 0-3.004-3.004l-5.01 5.012a2 2 0 0 0-.506.854l-.837 2.87a.5.5 0 0 0 .62.62l2.87-.837a2 2 0 0 0 .854-.506z"/>"#
             }
-            // Record button.
-            Self::Meetings => r#"<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3"/>"#,
             // Person in a circle.
             Self::Account => {
                 r#"<circle cx="12" cy="12" r="10"/><circle cx="12" cy="10" r="3"/><path d="M7 20.662V19a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v1.662"/>"#
             }
-            // Gear.
             // Circle with a question mark.
             Self::Help => {
                 r#"<circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/>"#
             }
-            // Panel with a left column.
-            Self::Sidebar => {
-                r#"<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/>"#
-            }
+            // Gear.
             Self::Preferences => {
                 r#"<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>"#
             }
@@ -311,45 +309,33 @@ impl NavigationIcon {
 /// A thin one-colour line icon, drawn in the current text colour. Rendered from SVG at
 /// 4x its 24-unit grid so the strokes stay crisp on Retina displays.
 pub(crate) fn navigation_icon(icon: NavigationIcon, selected: bool) -> AnyElement {
-    let color = if selected { rgb(TEXT) } else { rgb(MUTED) };
-    let hex = |channel: f32| (channel.clamp(0.0, 1.0) * 255.0).round() as u8;
+    line_icon(icon.line_icon(), 17.0, if selected { TEXT } else { MUTED })
+}
+
+/// The toolkit draws an SVG image with its red and blue swapped, so they are swapped here too.
+const fn svg_color(color: u32) -> u32 {
+    ((color & 0xff) << 16) | (color & 0xff00) | (color >> 16)
+}
+
+/// The one way every icon in the app is drawn, so they all share a stroke.
+fn line_icon(paths: &str, size: f32, color: u32) -> AnyElement {
     let svg = format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 24 24" fill="none" stroke="#{:02x}{:02x}{:02x}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{}</svg>"##,
-        hex(color.r),
-        hex(color.g),
-        hex(color.b),
-        icon.line_icon()
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 24 24" fill="none" stroke="#{color:06x}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">{paths}</svg>"##,
+        color = svg_color(themed(color))
     );
     img(Arc::new(Image::from_bytes(
         ImageFormat::Svg,
         svg.into_bytes(),
     )))
+    .size(px(size))
     .flex_none()
-    .size(px(16.0))
     .into_any_element()
 }
 
-#[cfg(target_os = "macos")]
-fn disclosure_chevron() -> AnyElement {
-    gpui_symbols::Icon::new("chevron.down")
-        .size(px(10.0))
-        .color(rgb(MUTED))
-        .weight(gpui_symbols::SymbolWeight::Medium)
-        .rendering_mode(gpui_symbols::RenderingMode::Monochrome)
-        .into_any_element()
-}
-
-#[cfg(target_os = "macos")]
-fn plus_icon() -> AnyElement {
-    gpui_symbols::Icon::new("plus")
-        .size(px(11.0))
-        .color(rgb(TEXT_SOFT))
-        .weight(gpui_symbols::SymbolWeight::Semibold)
-        .rendering_mode(gpui_symbols::RenderingMode::Monochrome)
-        .into_any_element()
-}
-
-pub(crate) const SIDEBAR_WIDTH: f32 = 208.0;
+/// The raised sidebar panel, and the room it takes with the gap around it.
+pub(crate) const SIDEBAR_PANEL_WIDTH: f32 = 208.0;
+pub(crate) const SIDEBAR_GAP: f32 = 8.0;
+pub(crate) const SIDEBAR_WIDTH: f32 = SIDEBAR_PANEL_WIDTH + 2.0 * SIDEBAR_GAP;
 
 /// A color with alpha (0xRRGGBBAA). Fills inside cards are translucent white
 /// so they layer over whatever solid surface holds them. Draw with [`tone`].
@@ -360,14 +346,15 @@ pub(crate) fn tone(tone: Tone) -> Rgba {
     rgba(tone.0)
 }
 
-/// The window behind the sidebar; the sidebar has no fill of its own.
-pub(crate) const WINDOW: Tone = Tone(0x1e1e20ff);
-/// The rounded, recessed page area beside the sidebar.
+/// The window itself. Pages sit flat on it; the sidebar is a raised panel above it.
+pub(crate) const WINDOW: Tone = Tone(0x151517ff);
+const SIDEBAR_PANEL: Tone = Tone(0x222225ff);
+/// The page side of the Settings sheet.
 pub(crate) const CONTENT: Tone = Tone(0x161618ff);
 /// A recessed list column inside a sheet.
 pub(crate) const SIDEBAR: Tone = Tone(0x19191cff);
-/// The sidebar: solid and neutral, a shade apart from the content like Finder's.
-const NAV_SELECTED: u32 = 0x2e2e33;
+/// The chosen row of the sidebar, and a row under the pointer.
+pub(crate) const NAV_SELECTED: u32 = 0x343439;
 pub(crate) const NAV_HOVER: u32 = 0x29292e;
 /// Modal sheets such as the model picker: solid so nothing bleeds through.
 pub(crate) const SHEET: u32 = 0x1f1f22;
@@ -413,10 +400,15 @@ pub(crate) fn window_frame() -> Div {
         .text_color(rgb(TEXT))
 }
 
-/// The sidebar runs the full height of the window with the traffic lights at its top. It
-/// has no fill: it sits on the window, and the page area beside it is a recessed panel.
+/// The sidebar: a raised, rounded panel with the window buttons at its top.
 pub(crate) fn sidebar_frame() -> Div {
-    div().flex_none()
+    div()
+        .flex_none()
+        .rounded(px(14.0))
+        .border_1()
+        .border_color(tone(LINE))
+        .bg(tone(SIDEBAR_PANEL))
+        .shadow_md()
 }
 
 /// One plain row of the sidebar: a thin icon and the page name, with a quiet fill when
@@ -439,6 +431,70 @@ pub(crate) fn navigation_item(icon: NavigationIcon, selected: bool) -> Div {
         .when(selected, |item| item.bg(rgb(NAV_SELECTED)))
         .when(!selected, |item| item.hover(|item| item.bg(rgb(NAV_HOVER))))
         .child(navigation_icon(icon, selected))
+}
+
+/// A square button with only an icon, for the bottom of the sidebar. Give it a [`hint`], since
+/// it has no label.
+pub(crate) fn sidebar_icon_button(icon: NavigationIcon, selected: bool) -> Div {
+    div()
+        .size(px(30.0))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(7.0))
+        .when(selected, |button| button.bg(rgb(NAV_SELECTED)))
+        .when(!selected, |button| {
+            button.hover(|button| button.bg(rgb(NAV_HOVER)))
+        })
+        .child(navigation_icon(icon, selected))
+}
+
+/// The small label shown when the pointer rests on a button that has only an icon.
+struct Hint(&'static str);
+
+impl Render for Hint {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .debug_selector(|| "hint".into())
+            .px(px(8.0))
+            .py(px(4.0))
+            .rounded(px(6.0))
+            .border_1()
+            .border_color(tone(LINE))
+            .bg(rgb(POPOVER))
+            .text_size(px(12.0))
+            .text_color(rgb(TEXT))
+            .child(self.0)
+    }
+}
+
+/// Pass to `tooltip` to name a button that has only an icon.
+pub(crate) fn hint(label: &'static str) -> impl Fn(&mut Window, &mut App) -> AnyView {
+    move |_, cx| cx.new(|_| Hint(label)).into()
+}
+
+/// A row of a full-width list card: thin lines between rows, and the card's round corners on
+/// its first and last row.
+pub(crate) fn page_row(first: bool, last: bool) -> Div {
+    div()
+        .w_full()
+        .px(px(18.0))
+        .py(px(13.0))
+        .flex()
+        .items_center()
+        .gap(px(14.0))
+        .cursor_pointer()
+        .when(!first, |row| row.border_t_1().border_color(tone(LINE)))
+        .map(|row| round_row(row, first, last))
+        .hover(|row| row.bg(rgb(NAV_HOVER)))
+}
+
+/// Gives the first and last row of a card the card's corners, so a fill doesn't poke out.
+pub(crate) fn round_row<E: Styled>(row: E, first: bool, last: bool) -> E {
+    let radius = px(PANEL_RADIUS - 1.0);
+    let row = if first { row.rounded_t(radius) } else { row };
+    if last { row.rounded_b(radius) } else { row }
 }
 
 /// The one content width every pane is bounded to. Headers and bodies share
@@ -739,7 +795,7 @@ pub(crate) fn compact_button(label: impl IntoElement) -> Div {
 }
 
 pub(crate) fn compact_plus_button() -> Div {
-    compact_button(plus_icon())
+    compact_button(glyph(Glyph::Plus, 14.0, TEXT_SOFT))
         .size(px(28.0))
         .px_0()
         .justify_center()
@@ -818,12 +874,8 @@ pub(crate) fn disclosure_button(label: impl IntoElement) -> Div {
         )
         .child(
             div()
-                .size(px(10.0))
                 .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(disclosure_chevron()),
+                .child(glyph(Glyph::ChevronDown, 13.0, MUTED)),
         )
 }
 
@@ -978,34 +1030,52 @@ pub(crate) fn error_message(message: &'static str, error: String) -> AnyElement 
         .into_any_element()
 }
 
-/// Line glyphs for page content: badges, buttons and chips. Same 24-unit
-/// stroke grid as the sidebar icons.
+/// Line icons for menus, buttons and chips, from the same Lucide set as the sidebar's (ISC
+/// licence).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Glyph {
     Apps,
+    Back,
     Bolt,
     Book,
+    Bug,
+    Calendar,
     Check,
+    ChevronDown,
+    ChevronRight,
     Clock,
     Close,
     Copy,
     Cursor,
+    Download,
+    Folder,
+    Gear,
+    Gift,
     Globe,
+    History,
     Keyboard,
     Layers,
     Mic,
     More,
+    Notes,
     Pencil,
     People,
     Plus,
     Power,
+    Redo,
     Replace,
+    Reset,
     Search,
+    Send,
+    Shield,
+    Sliders,
     Sparkles,
     Speed,
     Star,
+    Stop,
     Text,
     Trash,
+    Undo,
     Wand,
 }
 
@@ -1013,60 +1083,88 @@ impl Glyph {
     fn paths(self) -> &'static str {
         match self {
             Self::Apps => {
-                r#"<rect x="4" y="4" width="6.5" height="6.5" rx="2"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="2"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="2"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="2"/>"#
+                r#"<rect width="7" height="7" x="3" y="3" rx="1.5"/><rect width="7" height="7" x="14" y="3" rx="1.5"/><rect width="7" height="7" x="14" y="14" rx="1.5"/><rect width="7" height="7" x="3" y="14" rx="1.5"/>"#
             }
-            Self::Bolt => r#"<path d="M13 3 5 13.5h6L10 21l8-10.5h-6z"/>"#,
-            Self::Book => {
-                r#"<path d="M12 6.5c-1.6-1.4-3.8-2-6.5-2H4v13h1.5c2.7 0 4.9.6 6.5 2 1.6-1.4 3.8-2 6.5-2H20v-13h-1.5c-2.7 0-4.9.6-6.5 2z"/><path d="M12 6.5v13"/>"#
+            Self::Back => r#"<path d="m15 18-6-6 6-6"/>"#,
+            Self::ChevronRight => r#"<path d="m9 18 6-6-6-6"/>"#,
+            Self::Bolt => {
+                r#"<path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/>"#
             }
-            Self::Clock => r#"<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>"#,
+            Self::Book => NavigationIcon::Dictionary.line_icon(),
+            Self::Bug => {
+                r#"<path d="m8 2 1.88 1.88"/><path d="M14.12 3.88 16 2"/><path d="M9 7.13v-1a3.003 3.003 0 1 1 6 0v1"/><path d="M12 20c-3.3 0-6-2.7-6-6v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3c0 3.3-2.7 6-6 6"/><path d="M12 20v-9"/><path d="M6.53 9C4.6 8.8 3 7.1 3 5"/><path d="M6 13H2"/><path d="M3 21c0-2.1 1.7-3.9 3.8-4"/><path d="M20.97 5c0 2.1-1.6 3.8-3.5 4"/><path d="M22 13h-4"/><path d="M17.2 17c2.1.1 3.8 1.9 3.8 4"/>"#
+            }
+            Self::Calendar => {
+                r#"<path d="M8 2v4"/><path d="M16 2v4"/><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M3 10h18"/>"#
+            }
+            Self::Check => r#"<path d="M20 6 9 17l-5-5"/>"#,
+            Self::ChevronDown => r#"<path d="m6 9 6 6 6-6"/>"#,
+            Self::Clock => r#"<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>"#,
+            Self::Close => r#"<path d="M18 6 6 18"/><path d="m6 6 12 12"/>"#,
             Self::Copy => {
-                r#"<rect x="8.5" y="8.5" width="11.5" height="11.5" rx="2.5"/><path d="M15.5 8.5V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7.5a2 2 0 0 0 2 2h2.5"/>"#
+                r#"<rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>"#
             }
-            Self::Cursor => r#"<path d="m5 4 14 6-6 2-2 6z"/><path d="m13 13 5 5"/>"#,
+            Self::Cursor => {
+                r#"<path d="M4.037 4.688a.495.495 0 0 1 .651-.651l16 6.5a.5.5 0 0 1-.063.947l-6.124 1.58a2 2 0 0 0-1.438 1.435l-1.579 6.126a.5.5 0 0 1-.947.063z"/>"#
+            }
+            Self::Download => {
+                r#"<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/>"#
+            }
+            Self::Folder => {
+                r#"<path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/>"#
+            }
+            Self::Gear => NavigationIcon::Preferences.line_icon(),
+            Self::Gift => {
+                r#"<rect x="3" y="8" width="18" height="4" rx="1"/><path d="M12 8v13"/><path d="M19 12v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-7"/><path d="M7.5 8a2.5 2.5 0 0 1 0-5A4.8 8 0 0 1 12 8a4.8 8 0 0 1 4.5-5 2.5 2.5 0 0 1 0 5"/>"#
+            }
             Self::Globe => {
-                r#"<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.5 2.6 3.5 5.4 3.5 8.5s-1 5.9-3.5 8.5c-2.5-2.6-3.5-5.4-3.5-8.5s1-5.9 3.5-8.5z"/>"#
+                r#"<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>"#
             }
-            Self::Keyboard => {
-                r#"<rect x="2.5" y="6" width="19" height="12" rx="3"/><path d="M6.5 10h1M10 10h1M13.5 10h1M17 10h.5M7.5 14h9"/>"#
+            Self::History => NavigationIcon::History.line_icon(),
+            Self::Keyboard => NavigationIcon::Typing.line_icon(),
+            Self::Layers => NavigationIcon::Modes.line_icon(),
+            Self::Mic => NavigationIcon::Settings.line_icon(),
+            Self::More => {
+                r#"<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>"#
             }
-            Self::Layers => {
-                r#"<path d="m12 3.5 8.5 4.5-8.5 4.5L3.5 8z"/><path d="m3.5 12.5 8.5 4.5 8.5-4.5"/>"#
-            }
-            Self::Mic => {
-                r#"<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/>"#
-            }
+            Self::Notes => NavigationIcon::Meetings.line_icon(),
             Self::Pencil => {
-                r#"<path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16z"/><path d="m13.5 6.5 4 4"/>"#
+                r#"<path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/>"#
             }
             Self::People => {
-                r#"<circle cx="9" cy="8" r="3.2"/><path d="M3 19.5a6 6 0 0 1 12 0"/><path d="M15.5 5a3 3 0 0 1 0 6M17 14a5.5 5.5 0 0 1 4 5.5"/>"#
+                r#"<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>"#
             }
-            Self::Plus => r#"<path d="M12 5v14M5 12h14"/>"#,
-            Self::Power => r#"<path d="M12 3.5V11"/><path d="M7 6.5a7.5 7.5 0 1 0 10 0"/>"#,
-            Self::Replace => r#"<path d="M4 8h13l-3.5-3.5M20 16H7l3.5 3.5"/>"#,
-            Self::Sparkles => {
-                r#"<path d="M11 3.5 12.6 8.4 17.5 10l-4.9 1.6L11 16.5l-1.6-4.9L4.5 10l4.9-1.6z"/><path d="m18 14.5.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z"/>"#
+            Self::Plus => r#"<path d="M5 12h14"/><path d="M12 5v14"/>"#,
+            Self::Power => r#"<path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/>"#,
+            Self::Redo => {
+                r#"<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>"#
             }
-            Self::Speed => {
-                r#"<path d="M4.5 17a8.5 8.5 0 1 1 15 0"/><path d="m12 13 4-5"/><circle cx="12" cy="13.5" r="1"/>"#
+            Self::Replace => {
+                r#"<path d="m16 3 4 4-4 4"/><path d="M20 7H4"/><path d="m8 21-4-4 4-4"/><path d="M4 17h16"/>"#
             }
+            Self::Reset => {
+                r#"<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>"#
+            }
+            Self::Search => r#"<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>"#,
+            Self::Send => r#"<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>"#,
+            Self::Shield => {
+                r#"<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/>"#
+            }
+            Self::Sliders => NavigationIcon::General.line_icon(),
+            Self::Sparkles => NavigationIcon::Transforms.line_icon(),
+            Self::Speed => r#"<path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/>"#,
             Self::Star => {
-                r#"<path d="m12 3.5 2.6 5.4 5.9.8-4.3 4.1 1.1 5.9L12 16.9l-5.3 2.8 1.1-5.9-4.3-4.1 5.9-.8z"/>"#
+                r#"<path d="M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z"/>"#
             }
-            Self::Text => r#"<path d="M4 6h16M4 11h16M4 16h10"/>"#,
+            Self::Stop => r#"<rect width="14" height="14" x="5" y="5" rx="2"/>"#,
+            Self::Text => r#"<path d="M15 18H3"/><path d="M17 6H3"/><path d="M21 12H3"/>"#,
             Self::Trash => {
-                r#"<path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l1 12.5h9l1-12.5M10 11v5M14 11v5"/>"#
+                r#"<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><path d="M10 11v6"/><path d="M14 11v6"/>"#
             }
+            Self::Undo => r#"<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>"#,
             Self::Wand => {
-                r#"<path d="m4 20 11-11M13 7l4 4"/><path d="M17 3v3M15.5 4.5h3M20 8v2M19 9h2"/>"#
+                r#"<path d="m21.64 3.64-1.28-1.28a1.21 1.21 0 0 0-1.72 0L2.36 18.64a1.21 1.21 0 0 0 0 1.72l1.28 1.28a1.2 1.2 0 0 0 1.72 0L21.64 5.36a1.2 1.2 0 0 0 0-1.72"/><path d="m14 7 3 3"/><path d="M5 6v4"/><path d="M19 14v4"/><path d="M10 2v2"/><path d="M7 8H3"/><path d="M21 16h-4"/><path d="M11 3H9"/>"#
             }
-            Self::Check => r#"<path d="M5 12.5 10 17.5 19 7"/>"#,
-            Self::Close => r#"<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>"#,
-            Self::More => {
-                r#"<circle cx="5.5" cy="12" r="0.9"/><circle cx="12" cy="12" r="0.9"/><circle cx="18.5" cy="12" r="0.9"/>"#
-            }
-            Self::Search => r#"<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/>"#,
         }
     }
 }
@@ -1090,18 +1188,7 @@ pub(crate) fn tinted(tint: u32, amount: f32) -> Rgba {
 
 /// A crisp line glyph drawn in `color` (0xRRGGBB).
 pub(crate) fn glyph(glyph: Glyph, size: f32, color: u32) -> AnyElement {
-    let svg = format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 24 24" fill="none" stroke="#{color:06x}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">{}</svg>"##,
-        glyph.paths(),
-        color = themed(color)
-    );
-    img(Arc::new(Image::from_bytes(
-        ImageFormat::Svg,
-        svg.into_bytes(),
-    )))
-    .size(px(size))
-    .flex_none()
-    .into_any_element()
+    line_icon(glyph.paths(), size, color)
 }
 
 /// A plain line glyph in the muted colour, sized from the old badge size. The tint is kept
@@ -1145,22 +1232,35 @@ fn chip_frame() -> Div {
         .text_color(rgb(TEXT_SOFT))
 }
 
-/// A header action with a leading glyph, styled like [`header_button`].
+/// A header action with a leading icon, styled like [`header_button`].
 pub(crate) fn glyph_button(icon: Glyph, label: impl IntoElement) -> Div {
+    header_button(icon_label(icon, TEXT, label))
+}
+
+/// A button's label with its icon in front. `color` is the icon's, the same as the text's.
+pub(crate) fn icon_label(icon: Glyph, color: u32, label: impl IntoElement) -> Div {
     div()
-        .h(px(28.0))
-        .pl(px(10.0))
-        .pr(px(12.0))
         .flex()
         .items_center()
         .gap(px(6.0))
-        .rounded(px(8.0))
-        .bg(rgb(0x2c2c31))
+        .child(glyph(icon, 14.0, color))
+        .child(label)
+}
+
+/// One action in a popup menu: an icon and its name, red when it deletes something.
+pub(crate) fn menu_item(icon: Glyph, label: impl IntoElement, danger: bool) -> Div {
+    div()
+        .w_full()
+        .h(px(30.0))
+        .px(px(8.0))
+        .flex()
+        .items_center()
+        .gap(px(9.0))
+        .rounded(px(6.0))
         .text_size(px(12.5))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(rgb(TEXT))
-        .hover(|button| button.opacity(0.85))
-        .child(glyph(icon, 13.0, TEXT))
+        .text_color(rgb(if danger { NEGATIVE } else { TEXT }))
+        .hover(|item| item.bg(tone(SURFACE_SELECTED)))
+        .child(glyph(icon, 15.0, if danger { NEGATIVE } else { MUTED }))
         .child(label)
 }
 
@@ -1240,7 +1340,15 @@ pub(crate) fn group_heading(label: impl Into<String>, count: Option<usize>) -> D
 mod tests {
     use super::{
         ACCENT, ACCENT_SOFT, TINT_BLUE, accent_variant_for, segmented_geometry, split_sided_keycap,
+        svg_color,
     };
+
+    #[test]
+    fn icon_colors_swap_red_and_blue() {
+        assert_eq!(svg_color(0xff6961), 0x6169ff);
+        assert_eq!(svg_color(0x98989d), 0x9d9898);
+        assert_eq!(svg_color(svg_color(ACCENT)), ACCENT);
+    }
 
     #[test]
     fn accents_follow_the_macs_accent_colour() {

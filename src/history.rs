@@ -824,12 +824,6 @@ impl HistoryInsights {
         (self.speaking_ms > 0)
             .then(|| self.timed_words as f64 / (self.speaking_ms as f64 / 60_000.0))
     }
-
-    /// Minutes saved versus typing the same words at [`TYPING_WORDS_PER_MINUTE`].
-    pub fn minutes_saved(&self) -> f64 {
-        let typing = self.timed_words as f64 / TYPING_WORDS_PER_MINUTE;
-        (typing - self.speaking_ms as f64 / 60_000.0).max(0.0)
-    }
 }
 
 #[cfg(test)]
@@ -1290,8 +1284,6 @@ mod tests {
         assert_eq!(insights.top_application.as_deref(), Some("Slack"));
         // 10 words in 5 seconds is 120 words per minute.
         assert!((insights.words_per_minute().unwrap() - 120.0).abs() < 1e-9);
-        // Typing 10 words at 40 WPM takes 15 s; speaking took 5 s, saving 10 s.
-        assert!((insights.minutes_saved() - 10.0 / 60.0).abs() < 1e-9);
     }
 
     #[test]
@@ -1299,6 +1291,5 @@ mod tests {
         let insights = HistoryInsights::from_entries(&[] as &[HistoryEntry]);
         assert_eq!(insights, HistoryInsights::default());
         assert_eq!(insights.words_per_minute(), None);
-        assert_eq!(insights.minutes_saved(), 0.0);
     }
 }

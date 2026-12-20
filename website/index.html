@@ -85,7 +85,7 @@
     <!-- Hero -->
     <section class="hero" aria-labelledby="hero-title">
       <div class="wrap hero-copy">
-        <p class="pill reveal"><b>New</b> Version 1.1.0: Transforms and meeting summaries</p>
+        <p class="pill reveal"><b>New</b> Version 1.3.0: grammar check and Finish my sentence</p>
         <h1 class="reveal" id="hero-title"><span class="soft">Speak.</span> Hello types.</h1>
         <p class="lede reveal">
           Free, private dictation for your Mac. Hold Option, speak, and let go: your words appear in the app you are using.
@@ -611,12 +611,12 @@
           <li class="gstep reveal">
             <div class="gstep-top"><span class="chip-icon"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/></svg></span><span class="gstep-num">01</span></div>
             <h3>Download Hello</h3>
-            <p>Open <code>Hello.dmg</code> and drag Hello into Applications.</p>
+            <p>Paste the <a class="inline-link" href="#first-launch">one-line install command</a> in Terminal, or open <code>Hello.dmg</code> and drag Hello into Applications.</p>
           </li>
           <li class="gstep reveal">
             <div class="gstep-top"><span class="chip-icon"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M10 4v4"/><path d="M2 8h20"/><path d="M6 4v4"/></svg></span><span class="gstep-num">02</span></div>
             <h3>Open it once</h3>
-            <p>The first time, macOS asks you to confirm. See <a class="inline-link" href="#first-launch">opening Hello the first time</a>.</p>
+            <p>The install command opens Hello for you. With the download, macOS asks you to confirm once: see <a class="inline-link" href="#first-launch">opening Hello the first time</a>.</p>
           </li>
           <li class="gstep reveal">
             <div class="gstep-top"><span class="chip-icon"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg></span><span class="gstep-num">03</span></div>
@@ -716,7 +716,7 @@
           </details>
           <details class="reveal">
             <summary>Why does macOS warn me the first time I open Hello?</summary>
-            <p>Hello is signed with its own certificate, but it is not notarized by Apple, so macOS asks you to confirm once. Open System Settings → Privacy &amp; Security, scroll down, and click Open Anyway next to Hello. Updates install from inside Hello, so you normally only need to do this once.</p>
+            <p>Hello is signed with its own certificate, but Apple removes the warning only for apps from paid developer accounts. Install with the <a class="inline-link" href="#first-launch">one-line command</a> and macOS doesn't ask. With the download, open System Settings → Privacy &amp; Security, scroll down, and click Open Anyway next to Hello. You only do this once: updates install from inside Hello.</p>
           </details>
           <details class="reveal">
             <summary>How do updates work?</summary>
@@ -761,16 +761,28 @@
             <svg class="apple" viewBox="0 0 17 20" aria-hidden="true"><path d="M14.1 10.6c0-2.6 2.1-3.8 2.2-3.9-1.2-1.8-3.1-2-3.7-2-1.6-.2-3.1.9-3.9.9-.8 0-2-.9-3.4-.9C3.6 4.7 2 5.8 1.1 7.3c-1.8 3.2-.5 7.9 1.3 10.5.9 1.3 1.9 2.7 3.2 2.6 1.3-.1 1.8-.8 3.4-.8 1.6 0 2 .8 3.4.8 1.4 0 2.3-1.3 3.2-2.6 1-1.5 1.4-2.9 1.4-3-.1 0-2.8-1.1-2.9-4.2zM11.6 3c.7-.9 1.2-2 1-3.2-1 0-2.3.7-3 1.6-.7.8-1.2 2-1.1 3.1 1.2.1 2.3-.6 3.1-1.5z"/></svg>
             Download for Mac
           </a>
-          <span class="soon-note">Version 1.3.0 · Hello.dmg · Updates itself</span>
+          <span class="soon-note">Version 1.3.1 · Hello.dmg · Updates itself</span>
         </div>
-        <div class="first-launch" id="first-launch">
-          <h3>Opening Hello the first time</h3>
-          <ol>
-            <li>Open <strong>Hello.dmg</strong> and drag <strong>Hello</strong> into <strong>Applications</strong>.</li>
-            <li>Open Hello. If macOS says it can't check the app, click <strong>Done</strong>.</li>
-            <li>Open <strong>System Settings → Privacy &amp; Security</strong>, scroll down, and click <strong>Open Anyway</strong> next to Hello. Confirm if asked.</li>
-          </ol>
-          <p>Updates install from inside Hello, so you normally only need to do this once.</p>
+        <div class="install-ways" id="first-launch">
+          <div class="first-launch">
+            <p class="way-tag">Easiest · no macOS warning</p>
+            <h3>Install with one command</h3>
+            <p class="way-lede">Open <strong>Terminal</strong> (Applications → Utilities), paste this line and press Return.</p>
+            <div class="cmd"><code id="install-cmd">curl -fsSL https://hello.minutecampus.com/install.sh | sh</code><button class="cmd-copy" type="button" data-copy="install-cmd">Copy</button></div>
+            <p>It downloads the latest Hello, checks that it is signed by Hello's maker, puts it in Applications and opens it. macOS doesn't stop it. <a class="inline-link" href="/install.sh">Read the script</a> first if you like.</p>
+          </div>
+          <div class="first-launch">
+            <p class="way-tag">With the download</p>
+            <h3>Opening Hello the first time</h3>
+            <ol>
+              <li>Open <strong>Hello.dmg</strong> and drag <strong>Hello</strong> into <strong>Applications</strong>.</li>
+              <li>Open Hello. macOS says it could not verify Hello. Click <strong>Done</strong>, not Move to Trash.</li>
+              <li>Open <strong>System Settings → Privacy &amp; Security</strong> and scroll down to <strong>Security</strong>. Next to the message about Hello, click <strong>Open Anyway</strong>.</li>
+              <li>Enter your Mac password and click <strong>Open Anyway</strong> again. Hello opens.</li>
+            </ol>
+            <p>Open Anyway shows for about an hour after step 2. You only do this once: updates install from inside Hello.</p>
+          </div>
+          <p class="install-why">Why the warning? Apple removes it only for apps from paid developer accounts. Hello is free and open source, signed with its own certificate, and every install and update is checked against it.</p>
         </div>
       </div>
     </section>

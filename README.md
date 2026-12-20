@@ -218,11 +218,27 @@ in TypeScript; they run with [Bun](https://bun.sh).
 
 ## Getting started
 
-Download **Hello.dmg** from [hello.minutecampus.com](https://hello.minutecampus.com), open it
-and drag Hello into Applications (or build it from source, below). Then:
+**Easiest: one command, no macOS warning.** Open Terminal, paste this and press Return:
 
-1. Open **Hello** from Applications. The first time, macOS can't verify the app: open
-   **System Settings → Privacy & Security** and click **Open Anyway** next to Hello.
+```bash
+curl -fsSL https://hello.minutecampus.com/install.sh | sh
+```
+
+It downloads the latest Hello, checks that it is signed with Hello's own certificate (anything
+else is refused), replaces an older copy (putting it back if anything fails), puts Hello in
+Applications and opens it.
+Files that Terminal downloads aren't marked as coming from the internet, so macOS opens Hello
+without asking. Read [the script](website/install.sh) first if you like.
+
+**Or download Hello.dmg** from [hello.minutecampus.com](https://hello.minutecampus.com), open it
+and drag Hello into Applications. The first time you open it, macOS says it could not verify
+Hello: click **Done**, then open **System Settings → Privacy & Security**, scroll down to
+Security and click **Open Anyway** next to Hello (it shows for about an hour). Apple removes this
+step only for apps from paid developer accounts; you do it once.
+
+Or build it from source (below). Then:
+
+1. Open **Hello** from Applications.
 2. Follow setup: grant the permissions and download a speech model.
 3. Click into any text field, hold **Option**, speak, and release.
 4. For Bangla: open **Dictation → Languages**, turn on **Bangla + English**, then add the

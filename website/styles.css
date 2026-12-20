@@ -407,6 +407,15 @@ h3 { font-family: var(--font-display); font-weight: 700; letter-spacing: -0.015e
 .first-launch li { counter-increment: fl; position: relative; padding-left: 30px; font-size: 15px; color: var(--ink-2); }
 .first-launch li::before { content: counter(fl); position: absolute; left: 0; top: 1px; width: 20px; height: 20px; border-radius: 50%; background: var(--ink); color: var(--paper); font-size: 12px; font-weight: 700; display: grid; place-items: center; }
 .first-launch p { margin-top: 12px; font-size: 14px; color: var(--grey); }
+.install-ways { margin-top: 44px; width: min(640px, 100%); display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.install-ways .first-launch { margin-top: 0; width: 100%; min-width: 0; box-sizing: border-box; }
+.way-tag { margin: 0 0 6px !important; font-size: 12px !important; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--ink-2) !important; }
+.first-launch .way-lede { font-size: 15px; color: var(--ink-2); }
+.cmd { display: flex; align-items: center; gap: 10px; margin-top: 12px; padding: 10px 10px 10px 16px; border-radius: 14px; background: var(--ink); }
+.cmd code { flex: 1; min-width: 0; padding: 0; background: none; color: var(--paper); font-size: 14px; white-space: nowrap; overflow-x: auto; }
+.cmd-copy { flex: none; min-height: 34px; padding: 0 14px; border-radius: 10px; border: 0; background: var(--paper); color: var(--ink); font-family: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+.cmd-copy:hover { background: var(--paper-2); }
+.install-why { margin: 0; font-size: 13.5px; color: var(--grey); text-align: center; }
 .giant {
   margin-top: 80px; text-align: center; font-family: var(--font-display); font-weight: 800;
   font-size: clamp(90px, 22vw, 320px); line-height: .78; letter-spacing: -0.06em;

@@ -268,22 +268,49 @@ fn end_sentence(text: &str) -> String {
     mark_question(&text)
 }
 
-/// Ends the last sentence with "?" instead of "." when it is clearly an English question.
-/// Speech models often leave the mark out when the voice doesn't rise.
+/// Ends every sentence that is clearly an English question with "?" instead of ".", in the
+/// middle of a dictation too. Speech models and AI polish often leave the mark out when the
+/// voice doesn't rise. A dot inside a word ("Next.js", "1.5"), after a short form ("Mr.",
+/// "e.g.") or in "..." is left alone.
 pub fn mark_question(text: &str) -> String {
-    let Some(body) = text.strip_suffix('.').filter(|body| !body.ends_with('.')) else {
-        return text.to_string();
-    };
-    let start = body
-        .rfind(|character| is_sentence_end(character) || character == '\u{0964}')
-        .map_or(0, |index| {
-            index + body[index..].chars().next().map_or(1, char::len_utf8)
-        });
-    if is_question(&body[start..]) {
-        format!("{body}?")
-    } else {
-        text.to_string()
+    const SHORT_FORMS: &[&str] = &[
+        "mr", "mrs", "ms", "dr", "st", "vs", "etc", "e.g", "i.e", "no", "approx", "jr", "sr",
+    ];
+    let characters: Vec<(usize, char)> = text.char_indices().collect();
+    let mut output = String::with_capacity(text.len());
+    let mut start = 0;
+    for (position, &(index, character)) in characters.iter().enumerate() {
+        if character != '.' {
+            if is_sentence_end(character) || character == '\u{0964}' {
+                output.push_str(&text[start..index + character.len_utf8()]);
+                start = index + character.len_utf8();
+            }
+            continue;
+        }
+        let next = characters.get(position + 1).map(|(_, next)| *next);
+        let previous = position.checked_sub(1).map(|before| characters[before].1);
+        if previous == Some('.')
+            || next == Some('.')
+            || next.is_some_and(|next| !next.is_whitespace())
+        {
+            continue;
+        }
+        let sentence = &text[start..index];
+        let last_word = sentence
+            .split_whitespace()
+            .next_back()
+            .unwrap_or("")
+            .trim_start_matches(|character: char| !character.is_alphanumeric())
+            .to_lowercase();
+        if last_word.chars().count() <= 1 || SHORT_FORMS.contains(&last_word.as_str()) {
+            continue;
+        }
+        output.push_str(sentence);
+        output.push(if is_question(sentence) { '?' } else { '.' });
+        start = index + 1;
     }
+    output.push_str(&text[start..]);
+    output
 }
 
 /// Whether one sentence asks something, from how it starts ("is there", "how many boxes
@@ -371,7 +398,12 @@ fn is_question(sentence: &str) -> bool {
         | "has" => {
             SUBJECTS.contains(&second) || spoken[1].chars().next().is_some_and(char::is_uppercase)
         }
-        "will" | "may" | "am" => SUBJECTS.contains(&second),
+        "will" | "may" | "am" | "shall" => SUBJECTS.contains(&second),
+        // "Don't we need …", "Isn't it ready", but not "Don't use a white background".
+        "don't" | "doesn't" | "didn't" | "isn't" | "aren't" | "wasn't" | "weren't" | "can't"
+        | "couldn't" | "shouldn't" | "won't" | "wouldn't" | "haven't" | "hasn't" => {
+            SUBJECTS.contains(&second)
+        }
         _ => false,
     }
 }
@@ -772,6 +804,71 @@ mod tests {
         }
         // Dots that belong together are left alone.
         assert_eq!(mark_question("What is it..."), "What is it...");
+    }
+
+    #[test]
+    fn a_question_in_the_middle_gets_its_mark_too() {
+        assert_eq!(
+            mark_question("Remove the payment method. Why do we need it. Send it today."),
+            "Remove the payment method. Why do we need it? Send it today."
+        );
+        assert_eq!(
+            mark_question("Don't we need a section for this. Add it at the end."),
+            "Don't we need a section for this? Add it at the end."
+        );
+        assert_eq!(
+            mark_question("Can you check it.\nThen tell me what you think."),
+            "Can you check it?\nThen tell me what you think."
+        );
+        // Statements and requests keep their full stop.
+        for text in [
+            "Don't use a white background. Make it short.",
+            "What I want is a table. How the page is built matters.",
+            "We use Next.js for the app. Version 1.5 is out.",
+            "Is it ready? I think so.",
+        ] {
+            assert_eq!(mark_question(text), text);
+        }
+        // A short form is not the end of a sentence.
+        assert_eq!(
+            mark_question("Can Mr. Smith join the call."),
+            "Can Mr. Smith join the call?"
+        );
+        assert_eq!(
+            mark_question("Is it like a list, e.g. a table."),
+            "Is it like a list, e.g. a table?"
+        );
+        // Bangla is left alone.
+        assert_eq!(mark_question("তুমি কি আসবে।"), "তুমি কি আসবে।");
+    }
+
+    /// Shows what the question rule changes in the owner's History (on this Mac only).
+    #[test]
+    #[ignore = "reads the owner's History"]
+    fn marks_questions_in_the_owners_history() {
+        let path = crate::app_paths::support_dir()
+            .unwrap()
+            .join("history.json");
+        let history: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let entries = history["entries"].as_array().unwrap();
+        let mut changed = 0;
+        for entry in entries {
+            let text = entry["final_text"].as_str().unwrap_or("");
+            let marked = mark_question(text);
+            if marked != text {
+                changed += 1;
+                for (before, after) in text
+                    .split_inclusive(['.', '?', '\n'])
+                    .zip(marked.split_inclusive(['.', '?', '\n']))
+                {
+                    if before != after {
+                        println!("CHANGED {}", after.trim());
+                    }
+                }
+            }
+        }
+        println!("{changed} of {} dictations changed", entries.len());
     }
 
     #[test]

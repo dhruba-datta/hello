@@ -45,6 +45,25 @@ rm -rf "$staging" "$dmg"
 mkdir -p "$staging"
 /usr/bin/ditto "$out_dir/Hello.app" "$staging/Hello.app"
 ln -s /Applications "$staging/Applications"
+cat > "$staging/Open Hello the first time.txt" <<'GUIDE'
+Install Hello
+
+1. Drag Hello into Applications.
+2. Open Hello from Applications.
+3. macOS says it could not verify Hello. Click Done (not Move to Trash).
+4. Open System Settings > Privacy & Security and scroll down to Security.
+   Next to the message about Hello, click Open Anyway.
+5. Enter your Mac password and click Open Anyway again. Hello opens.
+
+You do this once. Updates install from inside Hello.
+
+No warning at all: install with one command in Terminal instead:
+
+  curl -fsSL https://hello.minutecampus.com/install.sh | sh
+
+Why the warning? Apple removes it only for apps from paid developer accounts.
+Hello is free and open source: https://github.com/dhruba-datta/hello
+GUIDE
 hdiutil create -quiet -volname "Hello" -srcfolder "$staging" -fs HFS+ -format ULFO "$dmg"
 rm -rf "$staging"
 # The disk image stays unsigned. macOS checks a signed image when a downloaded copy is

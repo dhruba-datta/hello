@@ -393,3 +393,22 @@
 
   $("#year").textContent = String(new Date().getFullYear());
 })();
+
+// Copy buttons next to commands.
+document.querySelectorAll("[data-copy]").forEach((button) => {
+  button.addEventListener("click", async () => {
+    const text = document.getElementById(button.dataset.copy)?.textContent ?? "";
+    try {
+      await navigator.clipboard.writeText(text);
+      button.textContent = "Copied";
+    } catch {
+      const range = document.createRange();
+      range.selectNodeContents(document.getElementById(button.dataset.copy));
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      button.textContent = "Press ⌘C";
+    }
+    setTimeout(() => { button.textContent = "Copy"; }, 1600);
+  });
+});

@@ -1,3 +1,7 @@
 /appcast.xml
   Cache-Control: public, max-age=300
   Content-Type: application/xml; charset=utf-8
+
+/install.sh
+  Cache-Control: public, max-age=300
+  Content-Type: text/plain; charset=utf-8

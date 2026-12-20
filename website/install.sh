@@ -138,6 +138,31 @@ fi
 
 say "Installed: $target"
 
+# Other copies of Hello that macOS knows about (in the Trash, Downloads, an opened Hello.dmg,
+# an old folder) can make the Apps library show none at all, while search still finds one.
+# They are taken off macOS's list of apps; the files themselves are left alone.
+others=$("$LSREGISTER" -dump 2>/dev/null | awk -v id="$BUNDLE_ID" '
+  /^path:/ { sub(/^path:[ ]*/, ""); sub(/ \(0x[0-9a-f]+\)$/, ""); path = $0 }
+  /^identifier:/ { if ($2 == id && path != "") print path; path = "" }
+' | sort -u | grep -v -x -F "$target" || true)
+if [ -n "$others" ]; then
+  step "Removing other copies of Hello from the list of apps"
+  in_trash=""
+  printf '%s\n' "$others" | while IFS= read -r other; do
+    "$LSREGISTER" -u "$other" >/dev/null 2>&1 || true
+    say "  $other"
+  done
+  case "$others" in *"/.Trash/"*) in_trash=1 ;; esac
+  "$LSREGISTER" -f "$target" >/dev/null 2>&1 || true
+  say "Hello in $INSTALL_DIR is now the only one in the Apps library."
+  if [ -n "$in_trash" ]; then
+    say "Some of these are in the Trash. Empty the Trash, or macOS may list them again."
+  fi
+  if printf '%s\n' "$others" | grep -q '^/Volumes/'; then
+    say "Eject the Hello disk in Finder if it is still open."
+  fi
+fi
+
 # 5. Open it.
 if [ "${HELLO_NO_OPEN:-}" != "1" ]; then
   step "Opening Hello"

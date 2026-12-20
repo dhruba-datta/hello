@@ -226,7 +226,9 @@ curl -fsSL https://hello.minutecampus.com/install.sh | sh
 
 It downloads the latest Hello, checks that it is signed with Hello's own certificate (anything
 else is refused), replaces an older copy (putting it back if anything fails), puts Hello in
-Applications and opens it.
+Applications and opens it. Run it again to update Hello, or when Hello is missing from the Apps
+library: it takes other copies of Hello (in the Trash, Downloads or an opened Hello.dmg) off
+macOS's list of apps.
 Files that Terminal downloads aren't marked as coming from the internet, so macOS opens Hello
 without asking. Read [the script](website/install.sh) first if you like.
 

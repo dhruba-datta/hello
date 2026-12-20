@@ -2059,7 +2059,9 @@ impl AppWindow {
                 .as_ref()
                 .is_some_and(|preview| preview.open_history_retention),
             history_app_filter: None,
-            history_app_menu_open: false,
+            // `HELLO_PREVIEW_APP_MENU` opens the History app menu for a picture.
+            history_app_menu_open: preview_mode
+                && std::env::var_os("HELLO_PREVIEW_APP_MENU").is_some(),
             history_apps: Vec::new(),
             history_repolish: None,
             history_copied: None,
@@ -2139,7 +2141,7 @@ impl AppWindow {
         }
         if matches!(
             window.pane,
-            Pane::Modes | Pane::History | Pane::Home | Pane::Profile
+            Pane::Modes | Pane::History | Pane::Home | Pane::Profile | Pane::Commands
         ) {
             window.ensure_application_catalog_load();
         }
@@ -2201,7 +2203,12 @@ impl AppWindow {
                 self.meeting_retention_open = false;
                 self.reload_meetings();
             }
-            Pane::Commands | Pane::Activity => self.reload_events(),
+            Pane::Commands => {
+                self.reload_events();
+                // App icons for commands that work in one app.
+                self.ensure_application_catalog_load();
+            }
+            Pane::Activity => self.reload_events(),
             Pane::History => {
                 self.reload_history(cx);
                 self.ensure_application_catalog_load();
@@ -3344,29 +3351,59 @@ impl AppWindow {
             Some(name) => name.clone(),
             None => "All apps".into(),
         };
-        let app_button = glyph_button(Glyph::Apps, app_label)
-            .id("history-app-filter")
-            .when(self.history_app_filter.is_some(), |button| {
-                button.bg(tone(SURFACE_SELECTED))
-            })
-            .on_click(cx.listener(|this, event, _, cx| {
-                if !this.click_closed_menu(MenuKey::HistoryApps, event) {
-                    this.history_app_menu_open = !this.history_app_menu_open;
-                }
-                this.history_retention_open = false;
-                cx.notify();
-            }));
-        let app_choices: Vec<(Option<String>, String)> =
-            std::iter::once((None, "All apps".to_string()))
-                .chain(
-                    self.history_apps
-                        .iter()
-                        .take(HISTORY_FILTER_APPS)
-                        .map(|(name, count)| {
-                            (Some(name.clone()), format!("{name} \u{b7} {count}"))
-                        }),
-                )
-                .collect();
+        // The chosen app's own icon on the button, or the apps glyph for all apps.
+        let app_button = match &self.history_app_filter {
+            Some(name) => header_button(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(application_icon(
+                        self.application_catalog.application_named(name),
+                        Some(name),
+                        16.0,
+                    ))
+                    .child(app_label),
+            ),
+            None => glyph_button(Glyph::Apps, app_label),
+        }
+        .id("history-app-filter")
+        .when(self.history_app_filter.is_some(), |button| {
+            button.bg(tone(SURFACE_SELECTED))
+        })
+        .on_click(cx.listener(|this, event, _, cx| {
+            if !this.click_closed_menu(MenuKey::HistoryApps, event) {
+                this.history_app_menu_open = !this.history_app_menu_open;
+            }
+            this.history_retention_open = false;
+            cx.notify();
+        }));
+        // Each choice: the filter, its icon, its name and how many dictations it has.
+        let app_choices: Vec<(Option<String>, AnyElement, String, Option<usize>)> =
+            std::iter::once((
+                None,
+                glyph(Glyph::Apps, 15.0, TEXT_SOFT).into_any_element(),
+                "All apps".to_string(),
+                None,
+            ))
+            .chain(
+                self.history_apps
+                    .iter()
+                    .take(HISTORY_FILTER_APPS)
+                    .map(|(name, count)| {
+                        (
+                            Some(name.clone()),
+                            application_icon(
+                                self.application_catalog.application_named(name),
+                                Some(name),
+                                18.0,
+                            ),
+                            name.clone(),
+                            Some(*count),
+                        )
+                    }),
+            )
+            .collect();
         let current_app = self.history_app_filter.clone();
         let app_control =
             div()
@@ -3379,7 +3416,7 @@ impl AppWindow {
                             .absolute()
                             .top(px(36.0))
                             .right_0()
-                            .w(px(200.0))
+                            .w(px(240.0))
                             .p_1()
                             .rounded(px(12.0))
                             .border_1()
@@ -3393,16 +3430,43 @@ impl AppWindow {
                                 cx.notify();
                             }))
                             .children(app_choices.into_iter().enumerate().map(
-                                |(index, (choice, label))| {
+                                |(index, (choice, icon, name, count))| {
                                     let selected = choice == current_app;
-                                    compact_button(label)
-                                        .id(("history-app-choice", index))
-                                        .w_full()
-                                        .when(selected, |item| item.bg(tone(SURFACE_SELECTED)))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                    compact_button(
+                                        div()
+                                            .w_full()
+                                            .min_w_0()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(9.0))
+                                            .child(
+                                                div()
+                                                    .w(px(18.0))
+                                                    .flex_none()
+                                                    .flex()
+                                                    .justify_center()
+                                                    .child(icon),
+                                            )
+                                            .child(div().flex_1().min_w_0().truncate().child(name))
+                                            .when_some(count, |row, count| {
+                                                row.child(
+                                                    div()
+                                                        .flex_none()
+                                                        .text_color(rgb(MUTED))
+                                                        .child(format_count(count)),
+                                                )
+                                            }),
+                                    )
+                                    .id(("history-app-choice", index))
+                                    .w_full()
+                                    .px(px(8.0))
+                                    .when(selected, |item| item.bg(tone(SURFACE_SELECTED)))
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
                                             cx.stop_propagation();
                                             this.set_history_app_filter(choice.clone(), cx);
-                                        }))
+                                        },
+                                    ))
                                 },
                             )),
                     ))
@@ -11795,7 +11859,23 @@ impl AppWindow {
                     .flex()
                     .flex_col()
                     .child(detail_row("Group", command.task.clone()))
-                    .child(detail_row("Works in", command_scope(&command.scope)))
+                    .child(match &command.scope {
+                        CommandScope::Application(name) => detail_row_with(
+                            "Works in",
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(application_icon(
+                                    self.application_named(name),
+                                    Some(name),
+                                    16.0,
+                                ))
+                                .child(name.clone())
+                                .into_any_element(),
+                        ),
+                        scope => detail_row("Works in", command_scope(scope)),
+                    })
                     .child(detail_row("Current app", context_label.to_string())),
             )
             .into_any_element()
@@ -13804,7 +13884,7 @@ fn format_count(count: usize) -> String {
 
 /// Hello's release number, shown in the app and used for updates. Keep it equal to
 /// CFBundleShortVersionString in app/Info.plist and the version in Cargo.toml.
-pub(crate) const APP_VERSION: &str = "1.3.3";
+pub(crate) const APP_VERSION: &str = "1.3.4";
 
 /// Hello's logo for the top of the sidebar: the app icon's body without its shadow margin
 /// (`branding/make-icon.py` draws it). Decoded once and shared, so the window doesn't redo
@@ -17175,6 +17255,11 @@ fn detail_placeholder(message: &'static str) -> AnyElement {
 }
 
 fn detail_row(label: &'static str, value: impl Into<String>) -> AnyElement {
+    detail_row_with(label, value.into().into_any_element())
+}
+
+/// A detail row whose value is any element, such as an app's icon and name.
+fn detail_row_with(label: &'static str, value: AnyElement) -> AnyElement {
     div()
         .py_3()
         .flex()
@@ -17196,7 +17281,7 @@ fn detail_row(label: &'static str, value: impl Into<String>) -> AnyElement {
                 .text_size(px(12.0))
                 .line_height(px(18.0))
                 .text_color(rgb(TEXT_SOFT))
-                .child(value.into()),
+                .child(value),
         )
         .into_any_element()
 }

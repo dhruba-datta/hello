@@ -81,7 +81,10 @@ pub fn metadata(path: &Path) -> Result<InstalledApplication> {
         let bundle_id = bundle
             .bundleIdentifier()
             .map(|identifier| identifier.to_string());
-        let native_icon = NSWorkspace::sharedWorkspace().iconForFile(&path_string);
+        // The icon of the app itself: a linked app (Safari) would get a shortcut arrow.
+        let real_path = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+        let icon_path = NSString::from_str(&real_path.to_string_lossy());
+        let native_icon = NSWorkspace::sharedWorkspace().iconForFile(&icon_path);
         let icon = rasterize_icon(&native_icon).map(Arc::new);
         Ok(InstalledApplication {
             name,
@@ -113,8 +116,11 @@ fn collect_applications(directory: &Path, output: &mut Vec<PathBuf>, seen: &mut 
         let Ok(file_type) = entry.file_type() else {
             continue;
         };
-        if !file_type.is_dir()
-            || file_type.is_symlink()
+        let is_app = path.extension().and_then(|extension| extension.to_str()) == Some("app");
+        // A link is followed only when it is an app itself, like Safari, which macOS keeps
+        // elsewhere and links into /Applications. Linked folders are not searched.
+        let linked_app = file_type.is_symlink() && is_app && path.is_dir();
+        if !(file_type.is_dir() || linked_app)
             || path
                 .file_name()
                 .and_then(|name| name.to_str())
@@ -122,7 +128,7 @@ fn collect_applications(directory: &Path, output: &mut Vec<PathBuf>, seen: &mut 
         {
             continue;
         }
-        if path.extension().and_then(|extension| extension.to_str()) == Some("app") {
+        if is_app {
             let identity = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
             if seen.insert(identity) {
                 output.push(path);
@@ -182,5 +188,31 @@ mod tests {
         assert_eq!(finder.name, "Finder");
         assert_eq!(finder.bundle_id.as_deref(), Some("com.apple.finder"));
         assert!(finder.icon.is_some());
+    }
+
+    #[test]
+    fn linked_apps_are_found_but_linked_folders_are_not_searched() {
+        let base = std::env::temp_dir().join(format!("hello-linked-apps-{}", std::process::id()));
+        let root = base.join("root");
+        let elsewhere = base.join("elsewhere");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(elsewhere.join("Browser.app/Contents")).unwrap();
+        fs::create_dir_all(elsewhere.join("Folder/Hidden.app")).unwrap();
+        fs::create_dir_all(&root.join("Real.app")).unwrap();
+        std::os::unix::fs::symlink(elsewhere.join("Browser.app"), &root.join("Browser.app"))
+            .unwrap();
+        std::os::unix::fs::symlink(elsewhere.join("Folder"), &root.join("Folder")).unwrap();
+
+        let mut found = Vec::new();
+        collect_applications(&root, &mut found, &mut HashSet::new());
+        let mut names: Vec<_> = found
+            .iter()
+            .filter_map(|path| path.file_name()?.to_str().map(str::to_owned))
+            .collect();
+        names.sort();
+
+        // Only this test's own folder is removed.
+        fs::remove_dir_all(&base).unwrap();
+        assert_eq!(names, ["Browser.app", "Real.app"]);
     }
 }

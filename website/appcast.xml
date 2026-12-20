@@ -5,25 +5,22 @@
     <link>https://hello.minutecampus.com/appcast.xml</link>
     <language>en</language>
     <item>
-      <title>Hello 1.1.4</title>
-      <pubDate>Sun, 20 Dec 2026 10:34:53 +0000</pubDate>
-      <sparkle:version>16</sparkle:version>
-      <sparkle:shortVersionString>1.1.4</sparkle:shortVersionString>
+      <title>Hello 1.1.5</title>
+      <pubDate>Sun, 20 Dec 2026 18:02:57 +0000</pubDate>
+      <sparkle:version>17</sparkle:version>
+      <sparkle:shortVersionString>1.1.5</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
-      <description><![CDATA[<h2>Hello 1.1.4</h2><ul><li>Your dictation is never lost: if it can't be pasted, it is kept in History and you can paste it with Paste last dictation.</li>
-<li>Long dictations finish sooner. AI polish starts while you are still speaking.</li>
-<li>The first dictation after a break starts faster.</li>
-<li>AI polish is checked more carefully, so it no longer drops a "not" or keeps a word you corrected.</li>
-<li>Questions end with a question mark.</li>
-<li>Notetaker also finds calls you join muted, names them correctly, and no longer offers the same call again and again.</li>
-<li>Call audio from your speakers is no longer credited to you in meeting notes.</li>
-<li>Fewer false "Couldn't paste here" messages.</li>
-<li>Hello learns a name when you fix it, even if you send the message right away.</li>
-<li>Log files no longer keep the words you dictate, and they stay small.</li>
-<li>Less memory used when you dictate in one language.</li></ul>]]></description>
-      <enclosure url="https://github.com/dhruba-datta/hello/releases/download/v1.1.4/Hello.dmg"
-        length="40572732" type="application/octet-stream"
-        sparkle:edSignature="1FVBCksO8bGodxi0oUayICJhnOh76fZdn1tdEyuh5+YDq7jqOkn4ec1T+Is+/AsGIhuVkU/yZmwe1sYI5GUgAw==" />
+      <description><![CDATA[<h2>Hello 1.1.5</h2><ul><li>Dictation no longer stops by itself right after you press the shortcut when the Mac is busy.</li>
+<li>If a meeting recording breaks off, Hello still writes the transcript up to that moment. Failed and interrupted meetings have a Transcribe again button.</li>
+<li>Changing headphones during a call no longer ends the meeting notes.</li>
+<li>Saying "new line", "scratch that" or "press enter" inside a normal sentence is written as you said it.</li>
+<li>The sound comes back if Hello stops while it was muted for a dictation.</li>
+<li>With Universal Control, a dictation that has no app to go to stays on the clipboard.</li>
+<li>Deleted a dictation by mistake? Click Undo.</li>
+<li>Words Hello learns while the Dictionary page is open are kept, and a settings file that can't be read is kept as a copy.</li></ul>]]></description>
+      <enclosure url="https://github.com/dhruba-datta/hello/releases/download/v1.1.5/Hello.dmg"
+        length="40578360" type="application/octet-stream"
+        sparkle:edSignature="xJPzj7Gixuhv+H5ZDNhOA4t98SCBHbmusaBK9bBBrhnwiQFc5MQV5Ox6Fdsw3VjW5+Mx/oUKhDST49o65jjSCQ==" />
     </item>
   </channel>
 </rss>

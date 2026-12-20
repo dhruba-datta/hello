@@ -707,6 +707,7 @@ pub fn run(shutdown: &'static AtomicBool, launch: Launch) -> Result<()> {
             if let Some(workers) = quit_workers.borrow_mut().take() {
                 workers.join_and_log();
             }
+            crate::recording_environment::restore_muted_output();
             async {}
         })
         .detach();
@@ -1244,7 +1245,19 @@ fn controller_loop(
                         let _ = events.send(ControllerEvent::Transcribing);
                     }
                 }
-                ControllerCommand::Dismiss | ControllerCommand::Record(_) => {}
+                ControllerCommand::Record(_) => {
+                    if recording
+                        .as_ref()
+                        .is_some_and(|active| active.stop.load(Ordering::Relaxed))
+                    {
+                        crate::notice::show(
+                            crate::desktop_ui::Glyph::Clock,
+                            "Still writing the last meeting",
+                            "This meeting is not being recorded yet. Start again in a moment, when the last transcript is ready.",
+                        );
+                    }
+                }
+                ControllerCommand::Dismiss => {}
             }
         }
 

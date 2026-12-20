@@ -195,6 +195,7 @@ impl HistoryStore {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => {
                 tracing::warn!(%error, path = %store.path.display(), "could not read history");
+                store.preserve_corrupt();
             }
         }
         store.expire(now_ms);
@@ -234,15 +235,24 @@ impl HistoryStore {
         Ok(Some(id))
     }
 
-    /// Delete one entry. Returns whether it existed.
-    pub fn delete(&mut self, id: u64) -> io::Result<bool> {
-        let before = self.entries.len();
-        self.entries.retain(|entry| entry.id != id);
-        if self.entries.len() == before {
-            return Ok(false);
-        }
+    /// Delete one entry. Returns it, so that the delete can be undone.
+    pub fn delete(&mut self, id: u64) -> io::Result<Option<HistoryEntry>> {
+        let Some(index) = self.entries.iter().position(|entry| entry.id == id) else {
+            return Ok(None);
+        };
+        let entry = self.entries.remove(index);
         self.persist()?;
-        Ok(true)
+        Ok(Some(entry))
+    }
+
+    /// Put a deleted entry back in its place.
+    pub fn restore(&mut self, entry: HistoryEntry) -> io::Result<()> {
+        if self.entries.iter().any(|other| other.id == entry.id) {
+            return Ok(());
+        }
+        let at = self.entries.partition_point(|other| other.id < entry.id);
+        self.entries.insert(at, entry);
+        self.persist()
     }
 
     /// Delete every entry.
@@ -460,8 +470,12 @@ impl History {
         self.locked().record(draft, now_ms())
     }
 
-    pub fn delete(&self, id: u64) -> io::Result<bool> {
+    pub fn delete(&self, id: u64) -> io::Result<Option<HistoryEntry>> {
         self.locked().delete(id)
+    }
+
+    pub fn restore(&self, entry: HistoryEntry) -> io::Result<()> {
+        self.locked().restore(entry)
     }
 
     pub fn clear(&self) -> io::Result<()> {
@@ -923,6 +937,24 @@ mod tests {
             store.applications(5_000),
             [("Claude".to_string(), 2), ("Slack".to_string(), 1)]
         );
+    }
+
+    #[test]
+    fn a_deleted_entry_can_be_put_back_in_its_place() {
+        let mut store = HistoryStore::open(temp_path("undo"), HistoryRetention::Week, 1_000);
+        let first = store.record(draft("first"), 1_000).unwrap().unwrap();
+        store.record(draft("second"), 2_000).unwrap();
+        let deleted = store.delete(first).unwrap().unwrap();
+        assert!(store.delete(first).unwrap().is_none());
+        assert_eq!(store.len(), 1);
+        store.restore(deleted.clone()).unwrap();
+        store.restore(deleted).unwrap();
+        let texts: Vec<_> = store
+            .search("", 2_500)
+            .into_iter()
+            .map(|entry| entry.final_text.clone())
+            .collect();
+        assert_eq!(texts, ["second", "first"]);
     }
 
     #[test]

@@ -124,6 +124,15 @@ pub fn strip_press_enter(text: &str) -> Option<String> {
         .expect("press enter pattern")
     });
     let found = pattern.find(text.trim_end())?;
+    // "Tell the user to press enter" is about the key, not for Hello.
+    const ABOUT_THE_KEY: &[&str] = &[
+        "to", "must", "should", "can", "could", "will", "would", "cannot", "i", "you", "we",
+        "they", "he", "she", "user", "users", "people", "not", "never", "don't", "didn't", "or",
+        "when", "if",
+    ];
+    if word_before(text, &found).is_some_and(|word| ABOUT_THE_KEY.contains(&word.as_str())) {
+        return None;
+    }
     Some(text[..found.start()].trim().to_string())
 }
 
@@ -396,15 +405,69 @@ fn join_sentence(kept: &str, rest: &str) -> String {
     }
 }
 
+/// The word right before a spoken command, when nothing separates them: with a comma or a
+/// full stop in between, what was said before is finished.
+fn word_before(text: &str, found: &regex::Match<'_>) -> Option<String> {
+    if found.as_str().trim_start().starts_with([',', ';', ':']) {
+        return None;
+    }
+    let before = text[..found.start()].trim_end_matches([' ', '\t']);
+    before
+        .ends_with(char::is_alphanumeric)
+        .then(|| before.split_whitespace().next_back().map(plain_word))?
+}
+
+/// The word right after a spoken command, when nothing separates them.
+fn word_after(text: &str, found: &regex::Match<'_>) -> Option<String> {
+    if !found.as_str().trim_end().ends_with(char::is_alphanumeric) {
+        return None;
+    }
+    text[found.end()..]
+        .trim_start_matches([' ', '\t'])
+        .split_whitespace()
+        .next()
+        .map(plain_word)
+}
+
+fn plain_word(word: &str) -> String {
+    word.trim_matches(|character: char| !character.is_alphanumeric())
+        .replace('\u{2019}', "'")
+        .to_lowercase()
+}
+
+/// Words that make the next words a thing being talked about ("a new line", "the number
+/// one reason").
+const POINTS_AT: &[&str] = &[
+    "a", "an", "the", "this", "that", "these", "each", "every", "another", "any", "some", "one",
+    "no", "my", "your", "our", "his", "her", "its", "their", "which", "entire", "whole",
+];
+
 fn scratch_pattern() -> &'static Regex {
     static PATTERN: OnceLock<Regex> = OnceLock::new();
     PATTERN.get_or_init(|| Regex::new(r"(?i)\b(?:no,?\s+)?scratch\s+that\b[.,!?;:]*").unwrap())
 }
 
+/// "Scratch that off the list", "let's scratch that idea", "can you scratch that".
+fn talks_about_scratching(text: &str, found: &regex::Match<'_>) -> bool {
+    const BEFORE: &[&str] = &[
+        "to", "let's", "lets", "can", "could", "should", "must", "will", "would", "i", "you", "we",
+        "they", "not", "don't", "never",
+    ];
+    const AFTER: &[&str] = &[
+        "off", "from", "out", "idea", "plan", "part", "one", "item", "section", "option",
+        "version", "itch", "surface", "record",
+    ];
+    word_before(text, found).is_some_and(|word| BEFORE.contains(&word.as_str()))
+        || word_after(text, found).is_some_and(|word| AFTER.contains(&word.as_str()))
+}
+
 /// Removes each "scratch that" together with the sentence spoken right before it.
 fn apply_scratch_that(text: &str) -> String {
     let mut text = text.to_string();
-    while let Some(found) = scratch_pattern().find(&text) {
+    while let Some(found) = scratch_pattern()
+        .find_iter(&text)
+        .find(|found| !talks_about_scratching(&text, found))
+    {
         let prefix =
             text[..found.start()].trim_end_matches(|c: char| c.is_whitespace() || c == ',');
         let body = prefix
@@ -482,12 +545,22 @@ fn line_break_pattern() -> &'static Regex {
     })
 }
 
+/// "Add a new line to the chart", "the new line item".
+fn talks_about_a_line(text: &str, found: &regex::Match<'_>) -> bool {
+    const AFTER: &[&str] = &["of", "item", "items", "break", "breaks", "character"];
+    word_before(text, found).is_some_and(|word| POINTS_AT.contains(&word.as_str()))
+        || word_after(text, found).is_some_and(|word| AFTER.contains(&word.as_str()))
+}
+
 fn apply_line_breaks(text: &str) -> String {
     let mut output = String::with_capacity(text.len());
     let mut last = 0;
     let mut capitalize_next = false;
     for captures in line_break_pattern().captures_iter(text) {
         let whole = captures.get(0).unwrap();
+        if talks_about_a_line(text, &whole) {
+            continue;
+        }
         let before = &text[last..whole.start()];
         output.push_str(&if capitalize_next {
             capitalize_first(before)
@@ -553,7 +626,14 @@ fn apply_numbered_list(text: &str) -> String {
         .iter()
         .enumerate()
         .all(|(index, captures)| marker_value(&captures[1]) == Some(index + 1));
-    if !sequential {
+    // "Number one is price and number two is quality", "our number one reason".
+    const AFTER: &[&str] = &["is", "was", "are", "has", "in", "of", "on", "for"];
+    let talked_about = markers.iter().any(|captures| {
+        let marker = captures.get(0).unwrap();
+        word_before(text, &marker).is_some_and(|word| POINTS_AT.contains(&word.as_str()))
+            || word_after(text, &marker).is_some_and(|word| AFTER.contains(&word.as_str()))
+    });
+    if !sequential || talked_about {
         return text.to_string();
     }
     let intro = text[..markers[0].get(0).unwrap().start()].trim();
@@ -789,6 +869,46 @@ mod tests {
         );
         assert_eq!(all("Scratch that. Start over."), "Start over.");
         assert_eq!(all("Send the report. No, scratch that."), "");
+    }
+
+    #[test]
+    fn commands_inside_normal_sentences_are_left_alone() {
+        for said in [
+            "Please scratch that off the list and send it.",
+            "We should drop the budget. Let's scratch that idea and focus on the launch.",
+            "Add a new line to the chart.",
+            "Check the new line item on the invoice.",
+            "Write a new paragraph about pricing.",
+            "Number one is price and number two is quality.",
+            "Our number one goal is speed and our number two goal is price.",
+        ] {
+            assert_eq!(all(said), said);
+        }
+        for said in [
+            "Tell the user to press enter.",
+            "You should press return",
+            "It saves when you press enter.",
+        ] {
+            assert_eq!(strip_press_enter(said), None, "{said}");
+        }
+        // Still commands, also without a comma before them.
+        assert_eq!(
+            all("Hi Sam new line thanks for that"),
+            "Hi Sam\nThanks for that"
+        );
+        assert_eq!(
+            all("Book the small room scratch that book the hall."),
+            "Book the hall."
+        );
+        assert_eq!(all("We meet at five. Scratch that."), "");
+        assert_eq!(
+            strip_press_enter("see you at five and press enter").as_deref(),
+            Some("see you at five and")
+        );
+        assert_eq!(
+            strip_press_enter("Okay just press enter").as_deref(),
+            Some("Okay just")
+        );
     }
 
     #[test]

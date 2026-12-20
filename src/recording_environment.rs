@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::ffi::c_void;
 use std::mem::size_of;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::ptr::NonNull;
 use std::sync::mpsc::{self, Sender};
@@ -256,11 +257,12 @@ impl Drop for AudioBehaviorGuard {
     fn drop(&mut self) {
         match self {
             Self::Muted { device, previous } => {
-                if output_volume(*device).is_some_and(|volume| volume <= 0.001)
+                if output_volume(*device).is_some_and(|volume| volume <= SILENT)
                     && set_output_volume(*device, *previous)
                 {
                     tracing::info!(volume = *previous, "restored system output after dictation");
                 }
+                remember_volume(muted_volume_path().as_deref(), None);
             }
             Self::Paused { players } => resume_media(players),
             Self::None => {}
@@ -271,7 +273,58 @@ impl Drop for AudioBehaviorGuard {
 fn mute_output() -> Option<(u32, f32)> {
     let device = default_output_device()?;
     let previous = output_volume(device)?;
-    set_output_volume(device, 0.0).then_some((device, previous))
+    if previous > SILENT {
+        remember_volume(muted_volume_path().as_deref(), Some(previous));
+    }
+    if set_output_volume(device, 0.0) {
+        return Some((device, previous));
+    }
+    remember_volume(muted_volume_path().as_deref(), None);
+    None
+}
+
+/// A volume this low counts as muted.
+const SILENT: f32 = 0.001;
+
+/// The volume to go back to, kept in a file while Hello has the sound muted, so that a
+/// crash or a forced quit in the middle of a dictation doesn't leave the Mac silent.
+fn muted_volume_path() -> Option<PathBuf> {
+    Some(crate::app_paths::support_dir().ok()?.join("muted-volume"))
+}
+
+fn remember_volume(path: Option<&Path>, volume: Option<f32>) {
+    let Some(path) = path else { return };
+    let result = match volume {
+        Some(volume) => std::fs::write(path, volume.to_string()),
+        None => std::fs::remove_file(path),
+    };
+    if let Err(error) = result
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(%error, "could not note the sound volume");
+    }
+}
+
+fn remembered_volume(path: Option<&Path>) -> Option<f32> {
+    let volume = std::fs::read_to_string(path?).ok()?.trim().parse().ok()?;
+    (SILENT..=1.0).contains(&volume).then_some(volume)
+}
+
+/// Brings the sound back when Hello stopped while it was muted: called at launch, and when
+/// the app quits. Sound that is on already is left alone.
+pub fn restore_muted_output() {
+    let path = muted_volume_path();
+    if let Some(volume) = remembered_volume(path.as_deref())
+        && let Some(device) = default_output_device()
+        && output_volume(device).is_some_and(|now| now <= SILENT)
+        && set_output_volume(device, volume)
+    {
+        tracing::info!(
+            volume,
+            "brought the sound back after an unfinished dictation"
+        );
+    }
+    remember_volume(path.as_deref(), None);
 }
 
 fn read_property<T: Copy + Default>(
@@ -411,6 +464,20 @@ mod tests {
     use super::*;
     use std::sync::mpsc::{Receiver, RecvTimeoutError};
     use std::time::Duration;
+
+    #[test]
+    fn the_volume_is_remembered_until_the_sound_is_back() {
+        let path = std::env::temp_dir().join(format!("hello-muted-volume-{}", std::process::id()));
+        let path = Some(path.as_path());
+        assert_eq!(remembered_volume(path), None);
+        remember_volume(path, Some(0.6875));
+        assert_eq!(remembered_volume(path), Some(0.6875));
+        std::fs::write(path.unwrap(), "broken").unwrap();
+        assert_eq!(remembered_volume(path), None);
+        remember_volume(path, None);
+        assert!(!path.unwrap().exists());
+        remember_volume(path, None);
+    }
 
     #[derive(Debug, PartialEq)]
     enum Event {

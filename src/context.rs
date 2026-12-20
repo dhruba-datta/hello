@@ -172,6 +172,18 @@ impl ContextSnapshot {
     }
 }
 
+/// Whether macOS reports Universal Control itself as the front app: while the pointer is on
+/// another Mac, and after it comes back until something here is clicked.
+#[cfg(target_os = "macos")]
+pub fn universal_control_is_in_front() -> bool {
+    autoreleasepool(|_| {
+        NSWorkspace::sharedWorkspace()
+            .frontmostApplication()
+            .and_then(|application| application.bundleIdentifier())
+            .is_some_and(|bundle| bundle.to_string() == "com.apple.universalcontrol")
+    })
+}
+
 #[cfg(target_os = "macos")]
 fn capture_macos() -> Result<ContextSnapshot> {
     let (application, pid) = autoreleasepool(|_| {

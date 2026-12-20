@@ -75,7 +75,60 @@ impl Dictionary {
         let contents = std::fs::read_to_string(&path)
             .wrap_err_with(|| format!("could not read {}", path.display()))?;
         serde_json::from_str(&contents)
+            .inspect_err(|_| crate::app_paths::keep_broken_copy(&path))
             .wrap_err_with(|| format!("could not parse {}", path.display()))
+    }
+
+    /// Saves the Dictionary page's copy. Words Hello learned from fixes since the page read
+    /// the file (`read`) are kept.
+    pub fn save_from_page(&mut self, read: &Self) -> Result<()> {
+        let _changing = changing();
+        if let Ok(now) = Self::load() {
+            self.keep_learned_since(read, &now);
+        }
+        self.save()
+    }
+
+    fn keep_learned_since(&mut self, read: &Self, now: &Self) {
+        for learned in now
+            .entries
+            .iter()
+            .filter(|entry| !entry.snippet && !read.entries.contains(entry))
+        {
+            let before = read
+                .entries
+                .iter()
+                .find(|entry| !entry.snippet && entry.phrase == learned.phrase);
+            let here = self
+                .entries
+                .iter_mut()
+                .find(|entry| !entry.snippet && entry.phrase == learned.phrase);
+            match (here, before) {
+                (Some(entry), _) => {
+                    let known: Vec<String> = entry
+                        .heard_as_list()
+                        .into_iter()
+                        .chain(
+                            before
+                                .map(DictionaryEntry::heard_as_list)
+                                .unwrap_or_default(),
+                        )
+                        .map(|variant| variant.to_lowercase())
+                        .collect();
+                    for variant in learned.heard_as_list() {
+                        if !known.contains(&variant.to_lowercase()) {
+                            if !entry.heard_as.trim().is_empty() {
+                                entry.heard_as.push_str(", ");
+                            }
+                            entry.heard_as.push_str(&variant);
+                        }
+                    }
+                }
+                // Deleted or renamed on the page: it stays that way.
+                (None, Some(_)) => {}
+                (None, None) => self.entries.push(learned.clone()),
+            }
+        }
     }
 
     /// Writes the file and makes the entries active for the next dictation.
@@ -86,7 +139,7 @@ impl Dictionary {
                 .wrap_err_with(|| format!("could not create {}", parent.display()))?;
         }
         let contents = serde_json::to_string_pretty(self)?;
-        std::fs::write(&path, contents)
+        crate::app_paths::write_whole(&path, contents.as_bytes())
             .wrap_err_with(|| format!("could not write {}", path.display()))?;
         install(self);
         Ok(())
@@ -105,6 +158,13 @@ impl Dictionary {
     }
 }
 
+/// Held while the file is read, changed and written, so that the page and the learning in
+/// the background don't undo each other.
+fn changing() -> std::sync::MutexGuard<'static, ()> {
+    static CHANGING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    CHANGING.lock().unwrap_or_else(|error| error.into_inner())
+}
+
 /// Most learned entries kept; the oldest go first.
 const MAX_LEARNED: usize = 200;
 
@@ -116,6 +176,7 @@ pub fn learn(phrase: &str, heard: &str) -> Result<bool> {
     if phrase.is_empty() || heard.is_empty() || phrase == heard {
         return Ok(false);
     }
+    let _changing = changing();
     let mut dictionary = Dictionary::load()?;
     if let Some(entry) = dictionary
         .entries
@@ -495,6 +556,35 @@ mod tests {
 
     fn dictionary(entries: Vec<DictionaryEntry>) -> Compiled {
         compile(&Dictionary { entries })
+    }
+
+    #[test]
+    fn saving_the_page_keeps_words_learned_meanwhile() {
+        let word = |phrase: &str, heard_as: &str| DictionaryEntry {
+            heard_as: heard_as.into(),
+            ..DictionaryEntry::new(phrase)
+        };
+        let read = Dictionary {
+            entries: vec![word("Sadia", "Sadya"), word("Karim", "")],
+        };
+        let mut now = read.clone();
+        now.entries[0].heard_as.push_str(", Sadiya");
+        now.entries[1].heard_as = "Karem".into();
+        now.entries.push(word("Tariq", "Tarik"));
+        // On the page: Karim was deleted and Rina added.
+        let mut page = read.clone();
+        page.entries.remove(1);
+        page.entries.push(word("Rina", ""));
+        page.keep_learned_since(&read, &now);
+        let words: Vec<_> = page
+            .entries
+            .iter()
+            .map(|entry| (entry.phrase.as_str(), entry.heard_as.as_str()))
+            .collect();
+        assert_eq!(
+            words,
+            [("Sadia", "Sadya, Sadiya"), ("Rina", ""), ("Tariq", "Tarik"),]
+        );
     }
 
     #[test]

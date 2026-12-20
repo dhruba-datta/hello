@@ -19,6 +19,38 @@ pub fn logs_dir() -> Result<PathBuf> {
     Ok(support_dir()?.join("logs"))
 }
 
+/// Writes a whole file so that a crash or a power cut leaves either the old file or the
+/// new one, never half of it.
+pub fn write_whole(path: &std::path::Path, contents: &[u8]) -> Result<()> {
+    use std::io::Write;
+    // Two saves at the same moment each need their own temporary file.
+    static SAVES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(
+        ".{}-{}.tmp",
+        std::process::id(),
+        SAVES.fetch_add(1, Ordering::Relaxed)
+    ));
+    let temporary = path.with_file_name(name);
+    let mut file = fs::File::create(&temporary)?;
+    file.write_all(contents)?;
+    file.sync_all()?;
+    fs::rename(temporary, path)?;
+    Ok(())
+}
+
+/// Keeps a copy of a file Hello can't read, as "<name>.corrupt", because the next save
+/// replaces the file itself.
+pub fn keep_broken_copy(path: &std::path::Path) {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".corrupt");
+    let copy = path.with_file_name(name);
+    match fs::copy(path, &copy) {
+        Ok(_) => tracing::warn!(copy = %copy.display(), "kept a copy of a file Hello can't read"),
+        Err(error) => tracing::warn!(%error, "could not keep a copy of a broken file"),
+    }
+}
+
 /// `process.log` is cut to its last `PROCESS_LOG_KEPT` bytes once it passes the limit.
 const PROCESS_LOG_LIMIT: u64 = 5 * 1024 * 1024;
 const PROCESS_LOG_KEPT: u64 = 1024 * 1024;
@@ -116,6 +148,29 @@ pub fn personal_commands_sdk() -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_are_replaced_whole_and_broken_ones_are_kept() {
+        let path = std::env::temp_dir().join(format!("hello-whole-{}.json", std::process::id()));
+        fs::write(&path, "{broken").unwrap();
+        keep_broken_copy(&path);
+        write_whole(&path, b"{}").unwrap();
+        let copy = path.with_extension("json.corrupt");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{}");
+        assert_eq!(fs::read_to_string(&copy).unwrap(), "{broken");
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let left = fs::read_dir(std::env::temp_dir())
+            .unwrap()
+            .flatten()
+            .filter(|entry| {
+                let entry = entry.file_name().to_string_lossy().into_owned();
+                entry.starts_with(&name) && entry.ends_with(".tmp")
+            })
+            .count();
+        assert_eq!(left, 0);
+        fs::remove_file(path).unwrap();
+        fs::remove_file(copy).unwrap();
+    }
 
     #[test]
     fn a_large_log_keeps_only_its_last_whole_lines() {

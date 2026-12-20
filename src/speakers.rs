@@ -449,19 +449,21 @@ pub fn name_speaker(directory: &Path, speaker_id: u32, name: &str) -> Result<()>
 }
 
 pub fn load_voices() -> Vec<Voice> {
-    voices_path()
-        .ok()
-        .and_then(|path| fs::read(path).ok())
-        .and_then(|data| serde_json::from_slice(&data).ok())
-        .unwrap_or_default()
+    let Ok(path) = voices_path() else {
+        return Vec::new();
+    };
+    let Ok(data) = fs::read(&path) else {
+        return Vec::new();
+    };
+    serde_json::from_slice(&data).unwrap_or_else(|error| {
+        tracing::warn!(%error, "could not read the remembered voices");
+        crate::app_paths::keep_broken_copy(&path);
+        Vec::new()
+    })
 }
 
 fn save_voices(voices: &[Voice]) -> Result<()> {
-    let path = voices_path()?;
-    let temporary = path.with_extension("json.tmp");
-    fs::write(&temporary, serde_json::to_vec(voices)?)?;
-    fs::rename(temporary, path)?;
-    Ok(())
+    crate::app_paths::write_whole(&voices_path()?, &serde_json::to_vec(voices)?)
 }
 
 fn voices_path() -> Result<PathBuf> {

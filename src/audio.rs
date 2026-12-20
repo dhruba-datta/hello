@@ -729,9 +729,14 @@ fn mono<T>(samples: &[T], channels: usize, convert: impl Fn(&T) -> f32) -> Vec<f
         .collect()
 }
 
-fn report_stream_error(sender: &SyncSender<String>, error: String) {
+fn report_stream_error(sender: &SyncSender<String>, error: &cpal::Error) {
+    // The Mac was busy for a moment. The stream goes on, so the recording must too.
+    if error.kind() == cpal::ErrorKind::Xrun {
+        tracing::info!("the Mac was busy for a moment while the microphone was on");
+        return;
+    }
     tracing::error!(%error, "microphone stream failed");
-    let _ = sender.try_send(error);
+    let _ = sender.try_send(error.to_string());
 }
 
 fn build_stream<T: SizedSample>(
@@ -753,7 +758,7 @@ fn build_stream<T: SizedSample>(
                     captured_through,
                 ));
             },
-            move |error| report_stream_error(&error_sender, error.to_string()),
+            move |error| report_stream_error(&error_sender, &error),
             None,
         )
         .wrap_err_with(|| format!("could not open {} microphone stream", T::FORMAT))
@@ -797,9 +802,18 @@ mod tests {
     fn stream_failures_are_visible_to_the_audio_owner() {
         let (sender, errors) = mpsc::sync_channel(1);
 
-        report_stream_error(&sender, "Device sample rate changed".into());
+        report_stream_error(&sender, &cpal::ErrorKind::DeviceNotAvailable.into());
 
-        assert_eq!(errors.try_recv().unwrap(), "Device sample rate changed");
+        assert!(!errors.try_recv().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_busy_mac_does_not_end_the_recording() {
+        let (sender, errors) = mpsc::sync_channel(1);
+
+        report_stream_error(&sender, &cpal::ErrorKind::Xrun.into());
+
+        assert!(errors.try_recv().is_err());
     }
 
     #[test]

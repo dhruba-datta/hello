@@ -220,6 +220,9 @@ impl Paster {
         mode: PasteMode,
         commit: impl FnOnce() -> bool,
     ) -> Result<()> {
+        if crate::context::universal_control_is_in_front() {
+            return self.leave_on_clipboard(text, commit);
+        }
         if matches!(mode, PasteMode::Send) && text.is_empty() {
             // "press enter" on its own: nothing to paste, only Return.
             if !commit() {
@@ -235,6 +238,37 @@ impl Paster {
         } else {
             self.paste_text(text, mode, commit)
         }
+    }
+
+    /// While Universal Control is in front, no app here can take the text: the pointer is on
+    /// another Mac, or just came back and nothing was clicked yet. The text stays on the
+    /// clipboard, which both Macs share, and nothing is typed.
+    fn leave_on_clipboard(&mut self, text: &str, commit: impl FnOnce() -> bool) -> Result<()> {
+        let mut restore = self
+            .clipboard_restore
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if !commit() {
+            return Err(eyre!("paste was cancelled"));
+        }
+        self.continuation = None;
+        if text.is_empty() {
+            return Ok(());
+        }
+        self.prepared_clipboard = None;
+        // An earlier dictation's clipboard must not be put back over this text.
+        *restore = ClipboardRestore {
+            generation: restore.generation.wrapping_add(1),
+            ..Default::default()
+        };
+        write_clipboard_text(&self.clipboard, text)?;
+        tracing::info!("Universal Control is in front; the dictation stays on the clipboard");
+        crate::notice::show(
+            crate::desktop_ui::Glyph::Copy,
+            "Your dictation is on the clipboard",
+            "No app on this Mac was ready for it. Click where you want the text, here or on your other Mac, then press \u{2318}V.",
+        );
+        Ok(())
     }
 
     fn paste_text(
@@ -856,6 +890,32 @@ mod tests {
     use objc2_foundation::NSData;
 
     static PASTEBOARD_TEST: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn text_for_another_mac_stays_on_the_clipboard() {
+        let _guard = PASTEBOARD_TEST
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let mut paster = Paster::new(InputActivity::default());
+        paster.clipboard = NSPasteboard::pasteboardWithUniqueName();
+        write_clipboard_text(&paster.clipboard, "old").unwrap();
+        let on_clipboard = |paster: &Paster| {
+            let text = paster
+                .clipboard
+                .stringForType(unsafe { NSPasteboardTypeString });
+            text.map(|text| text.to_string())
+        };
+        // Cancelled, or only "press enter": the clipboard is not touched.
+        assert!(paster.leave_on_clipboard("new", || false).is_err());
+        paster.leave_on_clipboard("", || true).unwrap();
+        assert_eq!(on_clipboard(&paster).as_deref(), Some("old"));
+        // A restore still waiting from the paste before is dropped.
+        let waiting = paster.clipboard_restore.lock().unwrap().generation;
+        paster.leave_on_clipboard("new", || true).unwrap();
+        assert_eq!(on_clipboard(&paster).as_deref(), Some("new"));
+        let restore = paster.clipboard_restore.lock().unwrap();
+        assert!(restore.generation != waiting && restore.original.is_none());
+    }
 
     #[test]
     fn paste_counts_as_ignored_only_when_the_field_did_not_change() {

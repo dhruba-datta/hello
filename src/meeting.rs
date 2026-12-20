@@ -166,6 +166,8 @@ struct AudioPacket {
 struct CaptureStats {
     system: TrackManifest,
     microphone: TrackManifest,
+    /// Why writing the audio stopped before the meeting ended (a full disk).
+    error: Option<String>,
 }
 
 struct ActiveMeeting {
@@ -478,41 +480,39 @@ pub fn record(
         manifest.system = stats.system;
         manifest.microphone = stats.microphone;
         manifest.live_dropped_packets = manifest_live_drops.load(Ordering::Relaxed);
-        let transition_result = if capture_error.is_none() && stop_result.is_ok() {
-            manifest.status = MeetingStatus::Transcribing;
-            write_manifest(&meeting_dir, &manifest)
-        } else {
-            Ok(())
-        };
+        // A recording that broke off is still worth its transcript, up to that moment.
+        let broke_off = capture_error.or(stats.error).or_else(|| {
+            stop_result
+                .err()
+                .map(|error| format!("could not stop meeting capture: {error}"))
+        });
+        if let Some(error) = &broke_off {
+            tracing::warn!(%error, "the meeting recording broke off");
+            // Nothing worth a transcript: macOS refused the capture, or it never really began.
+            if started.elapsed() < SHORTEST_BROKEN_MEETING
+                || manifest.system.samples + manifest.microphone.samples == 0
+            {
+                let _ = finish_live_worker(live_worker);
+                write_manifest(&meeting_dir, &manifest)?;
+                return Err(eyre!("meeting capture stopped unexpectedly: {error}"));
+            }
+        }
+        manifest.status = MeetingStatus::Transcribing;
+        let transition_result = write_manifest(&meeting_dir, &manifest);
         manifest.live_transcription_error = finish_live_worker(live_worker);
         transition_result?;
-        if let Some(error) = capture_error {
-            write_manifest(&meeting_dir, &manifest)?;
-            return Err(eyre!("meeting capture stopped unexpectedly: {error}"));
-        }
-        if let Err(error) = stop_result {
-            write_manifest(&meeting_dir, &manifest)?;
-            return Err(error).wrap_err("could not stop meeting capture");
-        }
         if let Some(title) = details_watcher.finish().and_then(|details| details.title) {
             manifest.title = title;
         }
         write_manifest(&meeting_dir, &manifest)?;
 
-        match transcribe(&meeting_dir, &manifest, &transcription_selection) {
-            Ok(()) => manifest.status = MeetingStatus::Complete,
-            Err(error) => {
-                manifest.status = MeetingStatus::Failed;
-                manifest.error = Some(error.to_string());
-                write_manifest(&meeting_dir, &manifest)?;
-                return Err(error);
-            }
-        }
-        write_manifest(&meeting_dir, &manifest)?;
-        if crate::app_settings::meeting_audio_retention()
-            == crate::app_settings::MeetingAudioRetention::None
-        {
-            remove_audio(&meeting_dir, &mut manifest)?;
+        write_transcript(&meeting_dir, &mut manifest, &transcription_selection)?;
+        if broke_off.is_some() {
+            crate::notice::show(
+                crate::desktop_ui::Glyph::Mic,
+                "The meeting recording stopped early",
+                "The transcript goes up to that moment.",
+            );
         }
         println!("Saved meeting {}", meeting_dir.display());
         Ok(manifest)
@@ -521,6 +521,70 @@ pub fn record(
         persist_meeting_failure(&meeting_dir, error);
     }
     result
+}
+
+/// Transcribes the recorded tracks and marks the meeting complete, or failed.
+fn write_transcript(
+    directory: &Path,
+    manifest: &mut MeetingManifest,
+    selection: &crate::transcription_models::TranscriptionSelection,
+) -> Result<()> {
+    match transcribe(directory, manifest, selection) {
+        Ok(()) => {
+            manifest.status = MeetingStatus::Complete;
+            manifest.error = None;
+        }
+        Err(error) => {
+            manifest.status = MeetingStatus::Failed;
+            manifest.error = Some(error.to_string());
+            write_manifest(directory, manifest)?;
+            return Err(error);
+        }
+    }
+    write_manifest(directory, manifest)?;
+    if crate::app_settings::meeting_audio_retention()
+        == crate::app_settings::MeetingAudioRetention::None
+    {
+        remove_audio(directory, manifest)?;
+    }
+    Ok(())
+}
+
+/// Whether a meeting without a transcript still has audio to make one from.
+pub fn can_transcribe_again(manifest: &MeetingManifest) -> bool {
+    const EMPTY_TRACK_BYTES: u64 = 1_024;
+    matches!(
+        manifest.status,
+        MeetingStatus::Failed | MeetingStatus::Interrupted
+    ) && !manifest.audio_removed
+        && root().is_ok_and(|root| {
+            [&manifest.system.file, &manifest.microphone.file]
+                .iter()
+                .any(|file| {
+                    fs::metadata(root.join(&manifest.id).join(file))
+                        .is_ok_and(|track| track.len() > EMPTY_TRACK_BYTES)
+                })
+        })
+}
+
+/// Makes the transcript of a meeting that failed or was cut off, from its saved audio.
+pub fn transcribe_again(id: &str) -> Result<()> {
+    let directory = root()?.join(id);
+    if meeting_is_active(&directory) != Some(false) {
+        return Err(eyre!("this meeting is still being recorded or written"));
+    }
+    let _active = ActiveMeeting::acquire(&directory)?;
+    let (_, selection) = crate::app_settings::transcription_selection();
+    let mut manifest = read_manifest(&directory)?;
+    for file in [&manifest.system.file, &manifest.microphone.file] {
+        if !directory.join(file).exists() {
+            create_empty_track(directory.join(file))?;
+        }
+    }
+    manifest.status = MeetingStatus::Transcribing;
+    manifest.error = None;
+    write_manifest(&directory, &manifest)?;
+    write_transcript(&directory, &mut manifest, &selection)
 }
 
 fn join_capture_workers(
@@ -779,44 +843,14 @@ fn write_tracks(
     stats.system.file = "system.wav".into();
     stats.microphone.file = "microphone.wav".into();
     while let Ok(packet) = receiver.recv() {
-        let (writer, track, file_name) = match packet.source {
-            MeetingSource::System => (&mut system, &mut stats.system, "system.wav"),
-            MeetingSource::Microphone => (&mut microphone, &mut stats.microphone, "microphone.wav"),
+        let (writer, track) = match packet.source {
+            MeetingSource::System => (&mut system, &mut stats.system),
+            MeetingSource::Microphone => (&mut microphone, &mut stats.microphone),
         };
-        if let Some(rate) = track.sample_rate
-            && rate != packet.sample_rate
-        {
-            return Err(eyre!(
-                "{file_name} sample rate changed from {rate} to {}",
-                packet.sample_rate
-            ));
-        }
-        track.sample_rate = Some(packet.sample_rate);
-        if writer.is_none() {
-            let path = directory.join(file_name);
-            let created = WavWriter::create(
-                &path,
-                WavSpec {
-                    channels: 1,
-                    sample_rate: packet.sample_rate,
-                    bits_per_sample: 32,
-                    sample_format: SampleFormat::Float,
-                },
-            )?;
-            set_owner_only(&path, false)?;
-            *writer = Some(created);
-        }
-        let writer = writer
-            .as_mut()
-            .ok_or_else(|| eyre!("could not initialize {file_name}"))?;
-        if let Some(pts_us) = packet.pts_us {
-            track.first_pts_us.get_or_insert(pts_us);
-            track.last_pts_us = Some(pts_us);
-        }
-        track.first_arrival_us.get_or_insert(packet.arrival_us);
-        track.samples += packet.samples.len() as u64;
-        for &sample in &packet.samples {
-            writer.write_sample(sample)?;
+        if let Err(error) = write_packet(directory, &packet, writer, track) {
+            // Ends the recording; what was written so far is transcribed.
+            stats.error = Some(format!("could not save the audio: {error:#}"));
+            break;
         }
         if let Some(sender) = &live_sender {
             match sender.try_send(packet) {
@@ -828,9 +862,80 @@ fn write_tracks(
             }
         }
     }
-    finalize_track(directory.join("system.wav"), system)?;
-    finalize_track(directory.join("microphone.wav"), microphone)?;
+    for (file, writer) in [("system.wav", system), ("microphone.wav", microphone)] {
+        if let Err(error) = finalize_track(directory.join(file), writer) {
+            stats
+                .error
+                .get_or_insert_with(|| format!("could not finish {file}: {error:#}"));
+        }
+    }
     Ok(stats)
+}
+
+/// Adds one packet to its track. A microphone that changes its rate in the middle of a
+/// call (other headphones) is brought to the rate the track began with.
+fn write_packet(
+    directory: &Path,
+    packet: &AudioPacket,
+    writer: &mut Option<WavWriter<BufWriter<File>>>,
+    track: &mut TrackManifest,
+) -> Result<()> {
+    /// A track is readable up to its last save, also after a crash.
+    const SAVE_EVERY_SECONDS: u64 = 10;
+    let rate = *track.sample_rate.get_or_insert(packet.sample_rate);
+    let writer = match writer {
+        Some(writer) => writer,
+        None => {
+            let path = directory.join(&track.file);
+            let created = WavWriter::create(
+                &path,
+                WavSpec {
+                    channels: 1,
+                    sample_rate: rate,
+                    bits_per_sample: 32,
+                    sample_format: SampleFormat::Float,
+                },
+            )?;
+            set_owner_only(&path, false)?;
+            writer.insert(created)
+        }
+    };
+    if let Some(pts_us) = packet.pts_us {
+        track.first_pts_us.get_or_insert(pts_us);
+        track.last_pts_us = Some(pts_us);
+    }
+    track.first_arrival_us.get_or_insert(packet.arrival_us);
+    let samples = at_rate(&packet.samples, packet.sample_rate, rate);
+    for &sample in samples.iter() {
+        writer.write_sample(sample)?;
+    }
+    let block = u64::from(rate.max(1)) * SAVE_EVERY_SECONDS;
+    let saved = track.samples / block;
+    track.samples += samples.len() as u64;
+    if track.samples / block > saved {
+        writer.flush()?;
+    }
+    Ok(())
+}
+
+fn at_rate(samples: &[f32], from: u32, to: u32) -> std::borrow::Cow<'_, [f32]> {
+    if from == to || from == 0 || samples.is_empty() {
+        return std::borrow::Cow::Borrowed(samples);
+    }
+    let step = f64::from(from) / f64::from(to);
+    let length = (samples.len() as f64 / step).round() as usize;
+    let last = samples.len() - 1;
+    std::borrow::Cow::Owned(
+        (0..length)
+            .map(|index| {
+                let position = index as f64 * step;
+                let before = (position as usize).min(last);
+                let after = (before + 1).min(last);
+                let share = (position - before as f64).clamp(0.0, 1.0) as f32;
+                samples[before] * (1.0 - share) + samples[after] * share
+            })
+            .collect(),
+    )
 }
 
 fn finalize_track(path: PathBuf, writer: Option<WavWriter<BufWriter<File>>>) -> Result<()> {
@@ -1131,6 +1236,10 @@ fn remove_audio(directory: &Path, manifest: &mut MeetingManifest) -> Result<()> 
     write_manifest(directory, manifest)
 }
 
+/// A recording that breaks off sooner than this counts as failed.
+const SHORTEST_BROKEN_MEETING: Duration = Duration::from_secs(5);
+const UNWRITTEN_AUDIO_KEPT_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
+
 /// Applies the audio retention setting to finished meetings. Transcripts and
 /// notes are always kept; only the recorded audio ages out.
 pub fn prune_audio(retention: crate::app_settings::MeetingAudioRetention) -> Result<usize> {
@@ -1144,8 +1253,16 @@ pub fn prune_audio(retention: crate::app_settings::MeetingAudioRetention) -> Res
             continue;
         }
         let ended = manifest.ended_at_ms.unwrap_or(manifest.created_at_ms);
-        if now.saturating_sub(ended) >= max_age_ms {
-            remove_audio(&root()?.join(&manifest.id), &mut manifest)?;
+        // Without a transcript, the audio stays at least a week, to transcribe it again.
+        let max_age_ms = if can_transcribe_again(&manifest) {
+            max_age_ms.max(UNWRITTEN_AUDIO_KEPT_MS)
+        } else {
+            max_age_ms
+        };
+        let directory = root()?.join(&manifest.id);
+        // It may be transcribed again right now.
+        if now.saturating_sub(ended) >= max_age_ms && meeting_is_active(&directory) == Some(false) {
+            remove_audio(&directory, &mut manifest)?;
             removed += 1;
         }
     }
@@ -1426,9 +1543,13 @@ pub fn list() -> Result<Vec<MeetingManifest>> {
                     recovered_status(manifest.status, false, final_transcript_exists(&directory));
                 if recovered != manifest.status {
                     manifest.status = recovered;
+                    let created_at_ms = manifest.created_at_ms;
                     match recovered {
                         MeetingStatus::Complete => manifest.error = None,
-                        MeetingStatus::Interrupted => stamp_ended(&mut manifest, now_ms()),
+                        MeetingStatus::Interrupted => {
+                            let ended = last_written_ms(&directory).unwrap_or_else(now_ms);
+                            stamp_ended(&mut manifest, ended.max(created_at_ms));
+                        }
                         MeetingStatus::Starting
                         | MeetingStatus::Recording
                         | MeetingStatus::Transcribing
@@ -1444,6 +1565,18 @@ pub fn list() -> Result<Vec<MeetingManifest>> {
     }
     meetings.sort_by_key(|meeting| std::cmp::Reverse(meeting.created_at_ms));
     Ok(meetings)
+}
+
+/// When a meeting's recording was last added to: the end of one cut off by a crash.
+fn last_written_ms(directory: &Path) -> Option<u64> {
+    ["system.wav", "microphone.wav", "transcript.live.ndjson"]
+        .iter()
+        .filter_map(|file| {
+            let written = fs::metadata(directory.join(file)).ok()?.modified().ok()?;
+            let since = written.duration_since(std::time::UNIX_EPOCH).ok()?;
+            Some(since.as_millis() as u64)
+        })
+        .max()
 }
 
 fn meeting_is_active(directory: &Path) -> Option<bool> {

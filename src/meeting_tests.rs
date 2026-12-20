@@ -333,6 +333,92 @@ fn capture_failures_are_persisted_instead_of_looking_interrupted() {
     fs::remove_dir_all(directory).unwrap();
 }
 
+fn test_packet(sample_rate: u32, seconds: u32) -> AudioPacket {
+    AudioPacket {
+        source: MeetingSource::Microphone,
+        pts_us: None,
+        arrival_us: 0,
+        sample_rate,
+        samples: vec![0.25; (sample_rate * seconds) as usize],
+    }
+}
+
+fn test_directory(name: &str) -> PathBuf {
+    let directory =
+        std::env::temp_dir().join(format!("hello-{name}-{}-{}", std::process::id(), now_ms()));
+    fs::create_dir_all(&directory).unwrap();
+    directory
+}
+
+#[test]
+fn other_headphones_in_a_call_do_not_end_the_recording() {
+    let directory = test_directory("meeting-rate");
+    let (sender, receiver) = mpsc::sync_channel(8);
+    sender.send(test_packet(48_000, 2)).unwrap();
+    sender.send(test_packet(24_000, 3)).unwrap();
+    drop(sender);
+    let stats = write_tracks(&directory, receiver, None, &AtomicU64::new(0)).unwrap();
+    assert_eq!(stats.error, None);
+    let (samples, rate) = read_track(&directory.join("microphone.wav")).unwrap();
+    assert_eq!((samples.len(), rate), (5 * 48_000, 48_000));
+    assert!(samples.iter().all(|sample| (sample - 0.25).abs() < 1e-6));
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn a_recording_cut_off_by_a_crash_can_be_read() {
+    let directory = test_directory("meeting-crash");
+    let mut track = TrackManifest {
+        file: "microphone.wav".into(),
+        ..TrackManifest::default()
+    };
+    let mut writer = None;
+    for _ in 0..12 {
+        write_packet(&directory, &test_packet(16_000, 1), &mut writer, &mut track).unwrap();
+    }
+    // A crash: the writer never finishes the file.
+    std::mem::forget(writer);
+    let (samples, _) = read_track(&directory.join("microphone.wav")).unwrap();
+    assert!(samples.len() >= 10 * 16_000, "{}", samples.len());
+    assert!(last_written_ms(&directory).is_some());
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn a_failed_write_keeps_what_was_recorded() {
+    // The folder is missing, like a disk that can't be written any more.
+    let directory = std::env::temp_dir().join(format!("hello-missing-{}", std::process::id()));
+    let (sender, receiver) = mpsc::sync_channel(8);
+    sender.send(test_packet(16_000, 1)).unwrap();
+    drop(sender);
+    let stats = write_tracks(&directory, receiver, None, &AtomicU64::new(0)).unwrap();
+    assert!(stats.error.is_some());
+}
+
+/// `HELLO_APPLICATION_SUPPORT_DIR` names a throwaway data folder with the models, the
+/// settings and `meetings/cut-off/`, a meeting that still says it is recording.
+#[test]
+#[ignore]
+fn transcribes_a_cut_off_meeting_again() {
+    assert!(std::env::var_os("HELLO_APPLICATION_SUPPORT_DIR").is_some());
+    crate::app_settings::AppSettings::load().unwrap();
+    let cut_off = |meetings: Vec<MeetingManifest>| {
+        meetings
+            .into_iter()
+            .find(|meeting| meeting.id == "cut-off")
+            .unwrap()
+    };
+    let meeting = cut_off(list().unwrap());
+    println!("{:?}, {:?} ms", meeting.status, meeting.duration_ms);
+    assert_eq!(meeting.status, MeetingStatus::Interrupted);
+    assert!(can_transcribe_again(&meeting));
+    transcribe_again("cut-off").unwrap();
+    let meeting = cut_off(list().unwrap());
+    assert_eq!(meeting.status, MeetingStatus::Complete);
+    assert!(!can_transcribe_again(&meeting));
+    println!("{}", show("cut-off").unwrap());
+}
+
 #[test]
 fn abandoned_recording_and_finalization_are_recovered_as_interrupted() {
     assert_eq!(

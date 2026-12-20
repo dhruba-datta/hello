@@ -1115,6 +1115,15 @@ impl AppSettings {
     }
 
     fn load_from(path: &std::path::Path) -> Result<Self> {
+        let loaded = Self::read_from(path);
+        if loaded.is_err() {
+            // The window starts with default settings then, and saves those.
+            crate::app_paths::keep_broken_copy(path);
+        }
+        loaded
+    }
+
+    fn read_from(path: &std::path::Path) -> Result<Self> {
         match fs::read(path) {
             Ok(data) => {
                 let mut settings: Self = serde_json::from_slice(&data)?;
@@ -1157,7 +1166,9 @@ impl AppSettings {
             crate::onboarding::record_pending_at(parent)?;
         }
         let temporary = settings_temporary_path(path);
-        fs::write(&temporary, serde_json::to_vec_pretty(self)?)?;
+        let mut file = fs::File::create(&temporary)?;
+        std::io::Write::write_all(&mut file, &serde_json::to_vec_pretty(self)?)?;
+        file.sync_all()?;
         fs::rename(temporary, path)?;
         Ok(())
     }

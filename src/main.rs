@@ -432,6 +432,7 @@ fn main() -> Result<()> {
             if let Err(error) = events::EventLog::start_fresh(&event_path) {
                 tracing::warn!(%error, "could not empty the old event log");
             }
+            recording_environment::restore_muted_output();
             if let Err(error) = app_paths::trim_process_log() {
                 tracing::warn!(%error, "could not shorten the process log");
             }

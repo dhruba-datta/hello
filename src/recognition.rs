@@ -1427,7 +1427,7 @@ fn handle_hotkey_action(
 }
 
 /// The meeting notes shortcut: starts notes, or stops and saves the ones being taken.
-/// While notes are starting or being saved it does nothing.
+/// While notes are starting it does nothing.
 fn toggle_meeting_notes(requests: Option<&SyncSender<MeetingRequest>>) {
     let Some(requests) = requests else {
         return;
@@ -1436,7 +1436,8 @@ fn toggle_meeting_notes(requests: Option<&SyncSender<MeetingRequest>>) {
         .ok()
         .and_then(|meetings| crate::meeting::active(&meetings).map(|meeting| meeting.status));
     let request = match status {
-        None => MeetingRequest::Start,
+        // While the last meeting is still being written, the Notetaker answers with a notice.
+        None | Some(crate::meeting::MeetingStatus::Transcribing) => MeetingRequest::Start,
         Some(crate::meeting::MeetingStatus::Recording) => MeetingRequest::Stop,
         Some(_) => return,
     };

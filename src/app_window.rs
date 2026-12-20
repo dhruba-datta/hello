@@ -923,6 +923,8 @@ struct ReplacementInputs {
 /// The Dictionary page: the saved entries and the add/edit form.
 struct DictionaryEditor {
     dictionary: Dictionary,
+    /// The file as this page last read or saved it.
+    saved: Dictionary,
     error: Option<String>,
     search: ProcessingInput,
     phrase: ProcessingInput,
@@ -1253,6 +1255,8 @@ pub struct AppWindow {
     meeting_tab: MeetingTab,
     meeting_notes: ProcessingInput,
     meeting_notes_id: Option<String>,
+    /// The last save of the typed notes failed.
+    meeting_notes_unsaved: bool,
     meeting_retention_open: bool,
     /// The Notetaker's options panel above the notes list.
     meeting_options_open: bool,
@@ -1271,6 +1275,8 @@ pub struct AppWindow {
     /// Summaries read from disk or just written, per meeting (None: none yet).
     meeting_summaries: std::collections::HashMap<String, Option<MeetingSummary>>,
     /// The meeting being summarized and where the result arrives.
+    /// The meeting being transcribed again from its saved audio.
+    meeting_transcription_job: Option<(String, Receiver<Result<(), String>>)>,
     meeting_summary_job: Option<(
         String,
         Receiver<std::result::Result<MeetingSummary, String>>,
@@ -1361,6 +1367,8 @@ pub struct AppWindow {
     selected_history: Option<u64>,
     history_error: Option<String>,
     history_clear_armed: bool,
+    /// The dictation deleted last, offered back for a few seconds.
+    history_deleted: Option<(HistoryEntry, Instant)>,
     history_retention_open: bool,
     /// History shows only dictations into this app when set.
     history_app_filter: Option<String>,
@@ -1396,6 +1404,8 @@ impl AppWindow {
                             | window.poll_language_download()
                             | window.poll_polish_download()
                             | window.poll_history_repolish()
+                            | window.expire_history_undo()
+                            | window.poll_meeting_transcription()
                             | window.poll_meeting_ai()
                             | window.poll_speaker_download();
                         let setup_changed = window.poll_setup(false);
@@ -1510,7 +1520,9 @@ impl AppWindow {
                     tracing::error!(%error, "could not load app settings");
                     (
                         AppSettings::default(),
-                        Some(format!("Could not load app settings: {error:#}")),
+                        Some(format!(
+                            "Could not read your settings, so Hello uses the standard ones. The old file is kept as settings.json.corrupt. ({error:#})"
+                        )),
                     )
                 }
             }
@@ -1959,6 +1971,7 @@ impl AppWindow {
             selected_history: None,
             history_error: None,
             history_clear_armed: false,
+            history_deleted: None,
             history_retention_open: preview
                 .as_ref()
                 .is_some_and(|preview| preview.open_history_retention),
@@ -1971,6 +1984,7 @@ impl AppWindow {
             meeting_tab: MeetingTab::Transcript,
             meeting_notes,
             meeting_notes_id: None,
+            meeting_notes_unsaved: false,
             meeting_retention_open: false,
             meeting_options_open: false,
             meeting_detect_toggle: ToggleSpring::new(detect_meetings),
@@ -1982,6 +1996,7 @@ impl AppWindow {
             meeting_search_text: std::collections::HashMap::new(),
             meeting_ask: Self::meeting_ask_input(cx),
             meeting_summaries: std::collections::HashMap::new(),
+            meeting_transcription_job: None,
             meeting_summary_job: None,
             meeting_summary_error: None,
             meeting_chat: Vec::new(),
@@ -3052,12 +3067,76 @@ impl AppWindow {
 
     fn delete_history_entry(&mut self, id: u64, cx: &mut Context<Self>) {
         if let Some(history) = &self.history {
-            if let Err(error) = history.delete(id) {
-                self.history_error = Some(error.to_string());
+            match history.delete(id) {
+                Ok(deleted) => self.history_deleted = deleted.map(|entry| (entry, Instant::now())),
+                Err(error) => self.history_error = Some(error.to_string()),
             }
             self.reload_history(cx);
         }
         cx.notify();
+    }
+
+    fn undo_history_delete(&mut self, cx: &mut Context<Self>) {
+        if let Some((entry, _)) = self.history_deleted.take()
+            && let Some(history) = &self.history
+        {
+            if let Err(error) = history.restore(entry) {
+                self.history_error = Some(error.to_string());
+            }
+            self.reload_history(cx);
+            self.reload_home();
+        }
+        cx.notify();
+    }
+
+    /// The offer to undo a delete goes away by itself.
+    fn expire_history_undo(&mut self) -> bool {
+        const OFFERED: Duration = Duration::from_secs(8);
+        self.history_deleted
+            .take_if(|(_, deleted)| deleted.elapsed() >= OFFERED)
+            .is_some()
+    }
+
+    /// "Dictation deleted. Undo", at the bottom of the window.
+    fn render_history_undo(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let sample = self.preview && std::env::var_os("HELLO_PREVIEW_UNDO").is_some();
+        (self.history_deleted.is_some() || sample).then(|| {
+            deferred(
+                div()
+                    .absolute()
+                    .bottom(px(24.0))
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .id("history-undo")
+                            .occlude()
+                            .pl_4()
+                            .pr_2()
+                            .py_2()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .rounded(px(12.0))
+                            .border_1()
+                            .border_color(rgba(0xffffff1f))
+                            .bg(rgb(POPOVER))
+                            .shadow_lg()
+                            .text_size(px(12.5))
+                            .text_color(rgb(TEXT))
+                            .child("Dictation deleted")
+                            .child(header_button("Undo").id("history-undo-button").on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.undo_history_delete(cx)
+                                }),
+                            )),
+                    ),
+            )
+            .into_any_element()
+        })
     }
 
     fn clear_history(&mut self, cx: &mut Context<Self>) {
@@ -3067,6 +3146,7 @@ impl AppWindow {
             return;
         }
         self.history_clear_armed = false;
+        self.history_deleted = None;
         if let Some(history) = &self.history {
             if let Err(error) = history.clear() {
                 self.history_error = Some(error.to_string());
@@ -4626,10 +4706,15 @@ impl AppWindow {
                     .child(item("home-menu-delete", "Delete", true).on_click(cx.listener(
                         move |this, _, _, cx| {
                             this.home_menu = None;
-                            if let Some(history) = &this.history
-                                && let Err(error) = history.delete(id)
-                            {
-                                tracing::warn!(%error, "could not delete a dictation from Home");
+                            match this.history.as_ref().map(|history| history.delete(id)) {
+                                Some(Ok(deleted)) => {
+                                    this.history_deleted =
+                                        deleted.map(|entry| (entry, Instant::now()));
+                                }
+                                Some(Err(error)) => {
+                                    tracing::warn!(%error, "could not delete a dictation from Home");
+                                }
+                                None => {}
                             }
                             this.reload_home();
                             cx.notify();
@@ -8973,8 +9058,19 @@ impl AppWindow {
                 return;
             };
             let text = this.meeting_notes.entity.read(cx).text().to_string();
-            if let Err(error) = meeting::write_notes(&id, &text) {
-                tracing::warn!(%error, meeting = id, "could not save meeting notes");
+            match meeting::write_notes(&id, &text) {
+                Ok(()) => this.meeting_notes_unsaved = false,
+                Err(error) => {
+                    tracing::warn!(%error, meeting = id, "could not save meeting notes");
+                    // Once, not at every letter. The next letter tries again.
+                    if !std::mem::replace(&mut this.meeting_notes_unsaved, true) {
+                        crate::notice::show(
+                            Glyph::Text,
+                            "Your meeting notes aren't saved",
+                            "Copy them to a safe place, and check that your Mac has free space.",
+                        );
+                    }
+                }
             }
         });
         ProcessingInput {
@@ -9246,6 +9342,52 @@ impl AppWindow {
     }
 
     /// Picks up finished summaries and answers. True when something changed.
+    fn transcribe_meeting_again(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.preview || self.meeting_transcription_job.is_some() {
+            return;
+        }
+        let (sender, receiver) = sync_channel(1);
+        let worker_id = id.clone();
+        thread::spawn(move || {
+            let result =
+                meeting::transcribe_again(&worker_id).map_err(|error| format!("{error:#}"));
+            let _ = sender.send(result);
+        });
+        if let Some(meeting) = self.meetings.iter_mut().find(|meeting| meeting.id == id) {
+            meeting.status = MeetingStatus::Transcribing;
+            meeting.error = None;
+        }
+        self.meeting_transcription_job = Some((id, receiver));
+        cx.notify();
+    }
+
+    fn poll_meeting_transcription(&mut self) -> bool {
+        let Some((id, receiver)) = &self.meeting_transcription_job else {
+            return false;
+        };
+        let result = match receiver.try_recv() {
+            Ok(result) => result,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Err("Transcribing stopped unexpectedly.".to_string())
+            }
+        };
+        let id = id.clone();
+        self.meeting_transcription_job = None;
+        self.reload_meetings();
+        match result {
+            Ok(()) => self.auto_summarize(id.clone()),
+            Err(error) => {
+                tracing::warn!(%error, meeting = id, "could not transcribe a meeting again");
+                self.meeting_runtime_error = Some(error);
+            }
+        }
+        if self.selected_meeting.as_deref() == Some(id.as_str()) {
+            self.load_selected_meeting();
+        }
+        true
+    }
+
     fn poll_meeting_ai(&mut self) -> bool {
         let mut changed = false;
         if let Some((id, receiver)) = &self.meeting_summary_job {
@@ -10325,6 +10467,33 @@ impl AppWindow {
                                 .child("Writing the full transcript on this Mac…"),
                         )
                     })
+                    .when(
+                        self.meeting_transcription_job.is_none()
+                            && meeting::can_transcribe_again(&meeting),
+                        |header| {
+                            let id = meeting.id.clone();
+                            header.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_3()
+                                    .child(
+                                        header_button("Transcribe again")
+                                            .id("meeting-transcribe-again")
+                                            .flex_none()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.transcribe_meeting_again(id.clone(), cx)
+                                            })),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(rgb(MUTED))
+                                            .child("The recording is saved on this Mac."),
+                                    ),
+                            )
+                        },
+                    )
                     .when_some(meeting.error.clone(), |header, error| {
                         let permission = meeting::is_permission_failure(&error);
                         header
@@ -12435,6 +12604,7 @@ impl Render for AppWindow {
             }))
             .children((!self.sidebar_hidden).then(|| self.render_navigation(cx)))
             .child(self.render_top_bar(cx))
+            .children(self.render_history_undo(cx))
             .child(
                 div()
                     .flex_1()
@@ -12530,14 +12700,20 @@ fn preview_meetings() -> Option<()> {
             "file": "audio.wav", "sample_rate": null, "first_pts_us": null,
             "last_pts_us": null, "first_arrival_us": null, "samples": 0, "dropped_packets": 0
         });
+        let cut_off = summarized && std::env::var_os("HELLO_PREVIEW_CUT_OFF").is_some();
         let manifest = serde_json::json!({
-            "schema_version": 1, "id": id, "title": title, "status": "complete",
+            "schema_version": 1, "id": id, "title": title,
+            "status": if cut_off { "interrupted" } else { "complete" },
             "created_at_ms": created, "ended_at_ms": created + length, "duration_ms": length,
-            "system": track, "microphone": track, "audio_removed": true
+            "system": track, "microphone": track, "audio_removed": !cut_off
         });
         std::fs::write(directory.join("manifest.json"), manifest.to_string()).ok()?;
         let details = serde_json::json!({"platform": "Google Meet", "updated_at_ms": created});
         std::fs::write(directory.join("details.json"), details.to_string()).ok()?;
+        if cut_off {
+            std::fs::write(directory.join("audio.wav"), [0; 4_096]).ok()?;
+            continue;
+        }
         let mut ndjson = String::new();
         let mut markdown = format!("# {title}\n\n");
         for (source, start, text) in lines.iter() {
@@ -13451,7 +13627,7 @@ fn format_count(count: usize) -> String {
 
 /// Hello's release number, shown in the app and used for updates. Keep it equal to
 /// CFBundleShortVersionString in app/Info.plist and the version in Cargo.toml.
-pub(crate) const APP_VERSION: &str = "1.1.4";
+pub(crate) const APP_VERSION: &str = "1.1.5";
 
 /// Hello's logo for the top of the sidebar: the app icon's body without its shadow margin
 /// (`branding/make-icon.py` draws it). Decoded once and shared, so the window doesn't redo
@@ -15176,6 +15352,7 @@ impl AppWindow {
         };
         DictionaryEditor {
             dictionary: Dictionary::default(),
+            saved: Dictionary::default(),
             error: None,
             search: ProcessingInput {
                 entity: search,
@@ -15207,6 +15384,7 @@ impl AppWindow {
         }
         match Dictionary::load() {
             Ok(dictionary) => {
+                self.dictionary.saved = dictionary.clone();
                 self.dictionary.dictionary = dictionary;
                 self.dictionary.error = None;
             }
@@ -15215,10 +15393,15 @@ impl AppWindow {
     }
 
     fn persist_dictionary(&mut self, cx: &mut Context<Self>) {
-        if !self.preview
-            && let Err(error) = self.dictionary.dictionary.save()
-        {
-            self.dictionary.error = Some(error.to_string());
+        if !self.preview {
+            let saved = std::mem::take(&mut self.dictionary.saved);
+            match self.dictionary.dictionary.save_from_page(&saved) {
+                Ok(()) => self.dictionary.saved = self.dictionary.dictionary.clone(),
+                Err(error) => {
+                    self.dictionary.saved = saved;
+                    self.dictionary.error = Some(error.to_string());
+                }
+            }
         }
         cx.notify();
     }

@@ -5,21 +5,17 @@
     <link>https://hello.minutecampus.com/appcast.xml</link>
     <language>en</language>
     <item>
-      <title>Hello 1.3.0</title>
-      <pubDate>Sun, 20 Dec 2026 21:00:11 +0000</pubDate>
-      <sparkle:version>20</sparkle:version>
-      <sparkle:shortVersionString>1.3.0</sparkle:shortVersionString>
+      <title>Hello 1.3.1</title>
+      <pubDate>Sun, 20 Dec 2026 21:22:30 +0000</pubDate>
+      <sparkle:version>21</sparkle:version>
+      <sparkle:shortVersionString>1.3.1</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
-      <description><![CDATA[<h2>Hello 1.3.0</h2><ul><li>Fewer pages: the sidebar has 8 pages in three groups (Overview, Your words, Tools). Snippets is a tab in Dictionary, and Transforms and Typing suggestions are together under Writing.</li>
-<li>One name for each thing, and fewer buttons: less used actions are in a ⋯ menu. Click a shortcut's keys to change it.</li>
-<li>Settings has a new Advanced tab for smart editing, learning and the microphone.</li>
-<li>New: Check grammar. When you stop typing, Hello checks the sentence before the cursor with the AI model on your Mac and shows a fix. Press Tab to use it. Turn it on in Writing → Typing suggestions (needs AI polish).</li>
-<li>New: Finish my sentence. Press ⌥Tab and the AI writes the rest of your sentence. Press Tab to use it. Turn it on in the same place.</li>
-<li>When you whisper or speak far from the microphone, Hello tells you to hold it closer.</li>
-<li>Example names in the app are neutral now.</li></ul>]]></description>
-      <enclosure url="https://github.com/dhruba-datta/hello/releases/download/v1.3.0/Hello.dmg"
-        length="40598880" type="application/octet-stream"
-        sparkle:edSignature="lZTwlvUaP60f/QIPpJ60eovT4SwT+TOQ9UnVuImlkkdT6IR7dfB5J6w8eO/4Son8vFmOcgUvSicoDTa0i6KxBg==" />
+      <description><![CDATA[<h2>Hello 1.3.1</h2><ul><li>Questions get their question mark everywhere in a dictation, not only at the end, including questions like "Don't we need this?".</li>
+<li>New: install Hello with one command in Terminal, with no macOS warning: curl -fsSL https://hello.minutecampus.com/install.sh | sh</li>
+<li>The download now includes a short guide for opening Hello the first time.</li></ul>]]></description>
+      <enclosure url="https://github.com/dhruba-datta/hello/releases/download/v1.3.1/Hello.dmg"
+        length="40573405" type="application/octet-stream"
+        sparkle:edSignature="AD29F5CNJ/z3ggmIv8V8iS9upKylAbEkkXAlsjzW+LIWl+9hiXrLXjHhanVv3ybPkFnj7aNQQ3lf2BkcTc9bCA==" />
     </item>
   </channel>
 </rss>

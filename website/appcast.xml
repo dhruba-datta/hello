@@ -5,21 +5,21 @@
     <link>https://hello.minutecampus.com/appcast.xml</link>
     <language>en</language>
     <item>
-      <title>Hello 1.2.0</title>
-      <pubDate>Sun, 20 Dec 2026 19:55:38 +0000</pubDate>
-      <sparkle:version>19</sparkle:version>
-      <sparkle:shortVersionString>1.2.0</sparkle:shortVersionString>
+      <title>Hello 1.3.0</title>
+      <pubDate>Sun, 20 Dec 2026 21:00:11 +0000</pubDate>
+      <sparkle:version>20</sparkle:version>
+      <sparkle:shortVersionString>1.3.0</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
-      <description><![CDATA[<h2>Hello 1.2.0</h2><ul><li>A new look: the sidebar is its own panel, with pages in groups, and your profile, Help and Settings in one row at the bottom.</li>
-<li>Simpler pages: one column everywhere. Click a meeting, a dictation or a mode to open it on its own page; Back or Esc returns to the list.</li>
-<li>Home is cleaner: your meetings and your dictations. Your numbers are on Insights.</li>
-<li>Messages now show as a small pill under the menu bar, with shorter texts.</li>
-<li>When a meeting starts, a small card offers to take notes.</li>
-<li>One set of icons everywhere, also on buttons and menus.</li>
-<li>The button that hid the sidebar is gone; the sidebar always shows.</li></ul>]]></description>
-      <enclosure url="https://github.com/dhruba-datta/hello/releases/download/v1.2.0/Hello.dmg"
-        length="40553183" type="application/octet-stream"
-        sparkle:edSignature="B5hQXpr4JR61JZY+HfcX0ouvhi3bX4gFCDJleE90XPEQLAuB9TDciFj22U60jT79kEAjRfb5OSYpW1v6wuUUCg==" />
+      <description><![CDATA[<h2>Hello 1.3.0</h2><ul><li>Fewer pages: the sidebar has 8 pages in three groups (Overview, Your words, Tools). Snippets is a tab in Dictionary, and Transforms and Typing suggestions are together under Writing.</li>
+<li>One name for each thing, and fewer buttons: less used actions are in a ⋯ menu. Click a shortcut's keys to change it.</li>
+<li>Settings has a new Advanced tab for smart editing, learning and the microphone.</li>
+<li>New: Check grammar. When you stop typing, Hello checks the sentence before the cursor with the AI model on your Mac and shows a fix. Press Tab to use it. Turn it on in Writing → Typing suggestions (needs AI polish).</li>
+<li>New: Finish my sentence. Press ⌥Tab and the AI writes the rest of your sentence. Press Tab to use it. Turn it on in the same place.</li>
+<li>When you whisper or speak far from the microphone, Hello tells you to hold it closer.</li>
+<li>Example names in the app are neutral now.</li></ul>]]></description>
+      <enclosure url="https://github.com/dhruba-datta/hello/releases/download/v1.3.0/Hello.dmg"
+        length="40598880" type="application/octet-stream"
+        sparkle:edSignature="lZTwlvUaP60f/QIPpJ60eovT4SwT+TOQ9UnVuImlkkdT6IR7dfB5J6w8eO/4Son8vFmOcgUvSicoDTa0i6KxBg==" />
     </item>
   </channel>
 </rss>

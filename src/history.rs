@@ -549,6 +549,18 @@ pub struct HistoryInsights {
     pub bangla_words: usize,
     /// Dictations the local AI changed before they were pasted.
     pub polished: usize,
+    /// Dictations where AI polish gave up and the spoken text was pasted.
+    pub polish_fallbacks: usize,
+    /// Dictations per local calendar day, oldest first.
+    pub daily_dictations: Vec<(i64, usize)>,
+    /// From the end of speaking to the text being ready, per dictation that recorded it.
+    pub wait_ms: Vec<u64>,
+    /// Words per local hour of the day, 0 = midnight to 1 am.
+    pub hourly_words: [usize; 24],
+    /// Words per weekday, 0 = Sunday.
+    pub weekday_words: [usize; 7],
+    /// Words per app, most first.
+    pub application_words: Vec<(String, usize)>,
 }
 
 /// A rough kind of app, so Insights can say where dictation is used at a glance.
@@ -675,6 +687,16 @@ fn is_bangla_word(word: &str) -> bool {
 
 /// The local calendar day of a timestamp, counted in days since 1970.
 pub fn local_day(timestamp_ms: u64) -> i64 {
+    local_seconds(timestamp_ms).div_euclid(86_400)
+}
+
+/// The local hour of the day (0–23) of a time.
+pub fn local_hour(timestamp_ms: u64) -> usize {
+    (local_seconds(timestamp_ms).rem_euclid(86_400) / 3_600) as usize
+}
+
+/// Seconds since 1970 on the local clock (the time zone's offset added).
+fn local_seconds(timestamp_ms: u64) -> i64 {
     let seconds = (timestamp_ms / 1_000) as libc::time_t;
     // SAFETY: localtime_r only writes into the zeroed struct we own.
     let mut fields: libc::tm = unsafe { std::mem::zeroed() };
@@ -683,7 +705,55 @@ pub fn local_day(timestamp_ms: u64) -> i64 {
     } else {
         fields.tm_gmtoff as i64
     };
-    ((timestamp_ms / 1_000) as i64 + offset).div_euclid(86_400)
+    (timestamp_ms / 1_000) as i64 + offset
+}
+
+/// The calendar date (year, month 1–12, day 1–31) of a day counted since 1970.
+pub fn civil_date(day: i64) -> (i64, u32, u32) {
+    // Howard Hinnant's days-to-civil algorithm.
+    let z = day + 719_468;
+    let era = z.div_euclid(146_097);
+    let day_of_era = z.rem_euclid(146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * day_of_year + 2) / 153;
+    let date = (day_of_year - (153 * month_index + 2) / 5 + 1) as u32;
+    let month = if month_index < 10 {
+        month_index + 3
+    } else {
+        month_index - 9
+    } as u32;
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    (year, month, date)
+}
+
+/// The day (counted since 1970) of a calendar date.
+pub fn day_of(year: i64, month: u32, date: u32) -> i64 {
+    let year = year - i64::from(month <= 2);
+    let era = year.div_euclid(400);
+    let year_of_era = year.rem_euclid(400);
+    let month = i64::from(month);
+    let day_of_year =
+        (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + i64::from(date) - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
+/// The day of the week, 0 for Sunday.
+pub fn weekday(day: i64) -> u32 {
+    // 1 January 1970 was a Thursday.
+    (day + 4).rem_euclid(7) as u32
+}
+
+/// The number of days in a month.
+pub fn days_in_month(year: i64, month: u32) -> u32 {
+    let (next_year, next_month) = if month == 12 {
+        (year + 1, 1)
+    } else {
+        (year, month + 1)
+    };
+    (day_of(next_year, next_month, 1) - day_of(year, month, 1)) as u32
 }
 
 /// Typical typing speed used to estimate time saved by dictating.
@@ -706,6 +776,16 @@ impl HistoryInsights {
             {
                 insights.polished += 1;
             }
+            if entry
+                .processing
+                .as_ref()
+                .is_some_and(|processing| processing.fallback.is_some())
+            {
+                insights.polish_fallbacks += 1;
+            }
+            if entry.total_ms > 0 {
+                insights.wait_ms.push(entry.total_ms);
+            }
             insights.dictations += 1;
             insights.words += words;
             insights.longest_words = insights.longest_words.max(words);
@@ -715,6 +795,8 @@ impl HistoryInsights {
                     .map_or(entry.timestamp_ms, |first| first.min(entry.timestamp_ms)),
             );
             let day = local_day(entry.timestamp_ms);
+            insights.hourly_words[local_hour(entry.timestamp_ms)] += words;
+            insights.weekday_words[weekday(day) as usize] += words;
             match insights
                 .daily_words
                 .iter_mut()
@@ -723,11 +805,29 @@ impl HistoryInsights {
                 Some((_, total)) => *total += words,
                 None => insights.daily_words.push((day, words)),
             }
+            match insights
+                .daily_dictations
+                .iter_mut()
+                .find(|(known, _)| *known == day)
+            {
+                Some((_, total)) => *total += 1,
+                None => insights.daily_dictations.push((day, 1)),
+            }
             if entry.audio_ms > 0 {
                 insights.timed_words += words;
                 insights.speaking_ms += entry.audio_ms;
             }
             if let Some(application) = entry.application.as_deref() {
+                match insights
+                    .application_words
+                    .iter_mut()
+                    .find(|(name, _)| name == application)
+                {
+                    Some((_, total)) => *total += words,
+                    None => insights
+                        .application_words
+                        .push((application.to_string(), words)),
+                }
                 match applications
                     .iter_mut()
                     .find(|(name, _)| *name == application)
@@ -751,11 +851,72 @@ impl HistoryInsights {
             .collect();
         ranked.sort_by(|left, right| right.1.cmp(&left.1));
         insights.applications = ranked;
+        insights
+            .application_words
+            .sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
         insights.daily_words.sort_by_key(|(day, _)| *day);
+        insights.daily_dictations.sort_by_key(|(day, _)| *day);
+        insights.wait_ms.sort_unstable();
         insights
     }
 
+    pub fn dictations_on(&self, day: i64) -> usize {
+        self.daily_dictations
+            .iter()
+            .find(|(known, _)| *known == day)
+            .map_or(0, |(_, count)| *count)
+    }
+
+    /// Words dictated from `first` to `last`, both days included.
+    pub fn words_between(&self, first: i64, last: i64) -> usize {
+        self.daily_words
+            .iter()
+            .filter(|(day, _)| (first..=last).contains(day))
+            .map(|(_, words)| words)
+            .sum()
+    }
+
+    /// Dictations from `first` to `last`, both days included.
+    pub fn dictations_between(&self, first: i64, last: i64) -> usize {
+        self.daily_dictations
+            .iter()
+            .filter(|(day, _)| (first..=last).contains(day))
+            .map(|(_, count)| count)
+            .sum()
+    }
+
+    /// Days with at least one dictation from `first` to `last`.
+    pub fn active_days_between(&self, first: i64, last: i64) -> usize {
+        self.daily_dictations
+            .iter()
+            .filter(|(day, _)| (first..=last).contains(day))
+            .count()
+    }
+
+    /// The typical wait from the end of speaking to the text: the median.
+    pub fn median_wait_ms(&self) -> Option<u64> {
+        (!self.wait_ms.is_empty()).then(|| self.wait_ms[self.wait_ms.len() / 2])
+    }
+
+    /// Time saved against typing the same words at [`TYPING_WORDS_PER_MINUTE`]: typing time
+    /// less the time spent speaking and waiting for the text. None before any dictation.
+    pub fn time_saved_ms(&self) -> Option<u64> {
+        if self.words == 0 {
+            return None;
+        }
+        let typing = self.words as f64 / TYPING_WORDS_PER_MINUTE * 60_000.0;
+        // Dictations without a recorded length are counted at the measured speaking pace.
+        let speaking = if self.timed_words > 0 {
+            self.speaking_ms as f64 * self.words as f64 / self.timed_words as f64
+        } else {
+            self.words as f64 / 150.0 * 60_000.0
+        };
+        let waiting: u64 = self.wait_ms.iter().sum();
+        Some((typing - speaking - waiting as f64).max(0.0) as u64)
+    }
+
     /// Dictations per kind of app, most used first, leaving out kinds never used.
+    #[cfg(test)]
     pub fn app_kinds(&self) -> Vec<(AppKind, usize)> {
         let mut kinds: Vec<(AppKind, usize)> = Vec::new();
         for (name, count) in &self.applications {
@@ -829,6 +990,22 @@ impl HistoryInsights {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+
+    #[test]
+    fn calendar_dates_round_trip() {
+        assert_eq!(civil_date(0), (1970, 1, 1));
+        assert_eq!(weekday(0), 4);
+        assert_eq!(civil_date(day_of(2026, 12, 21)), (2026, 12, 21));
+        assert_eq!(weekday(day_of(2026, 12, 21)), 1);
+        assert_eq!(days_in_month(2024, 2), 29);
+        assert_eq!(days_in_month(2026, 2), 28);
+        assert_eq!(days_in_month(2026, 12), 31);
+        for day in (-800..30_000).step_by(37) {
+            let (year, month, date) = civil_date(day);
+            assert_eq!(day_of(year, month, date), day);
+        }
+    }
+
     use super::*;
     use std::time::UNIX_EPOCH;
 
@@ -1284,6 +1461,15 @@ mod tests {
         assert_eq!(insights.top_application.as_deref(), Some("Slack"));
         // 10 words in 5 seconds is 120 words per minute.
         assert!((insights.words_per_minute().unwrap() - 120.0).abs() < 1e-9);
+        assert_eq!(
+            insights.application_words,
+            vec![("Slack".to_string(), 8), ("Mail".to_string(), 4)]
+        );
+        assert_eq!(insights.hourly_words.iter().sum::<usize>(), 12);
+        assert_eq!(insights.weekday_words.iter().sum::<usize>(), 12);
+        // Typing 12 words at 40 a minute takes 18 s; speaking them at the measured pace
+        // takes 6 s; no recorded wait.
+        assert_eq!(insights.time_saved_ms(), Some(12_000));
     }
 
     #[test]
@@ -1291,5 +1477,6 @@ mod tests {
         let insights = HistoryInsights::from_entries(&[] as &[HistoryEntry]);
         assert_eq!(insights, HistoryInsights::default());
         assert_eq!(insights.words_per_minute(), None);
+        assert_eq!(insights.time_saved_ms(), None);
     }
 }

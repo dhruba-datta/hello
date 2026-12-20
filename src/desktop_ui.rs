@@ -1,6 +1,6 @@
 use gpui::{
-    AnyElement, AnyView, App, Context, Div, ElementId, FontWeight, IntoElement, Rgba, Stateful,
-    Window, WindowAppearance, div, prelude::*, px,
+    AnyElement, AnyView, App, Context, Div, ElementId, FontWeight, IntoElement, Rgba, SharedString,
+    Stateful, Window, WindowAppearance, div, prelude::*, px,
 };
 
 use gpui::{Image, ImageFormat, img};
@@ -461,7 +461,7 @@ pub(crate) fn sidebar_icon_button(icon: NavigationIcon, selected: bool) -> Div {
 }
 
 /// The small label shown when the pointer rests on a button that has only an icon.
-struct Hint(&'static str);
+struct Hint(SharedString);
 
 impl Render for Hint {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -475,13 +475,24 @@ impl Render for Hint {
             .bg(rgb(POPOVER))
             .text_size(px(12.0))
             .text_color(rgb(TEXT))
-            .child(self.0)
+            .child(self.0.clone())
     }
 }
 
 /// Pass to `tooltip` to name a button that has only an icon.
 pub(crate) fn hint(label: &'static str) -> impl Fn(&mut Window, &mut App) -> AnyView {
-    move |_, cx| cx.new(|_| Hint(label)).into()
+    move |_, cx| cx.new(|_| Hint(label.into())).into()
+}
+
+/// [`hint`] with text made at run time, such as a day's counts in a calendar.
+pub(crate) fn hint_text(
+    label: impl Into<SharedString>,
+) -> impl Fn(&mut Window, &mut App) -> AnyView {
+    let label: SharedString = label.into();
+    move |_, cx| {
+        let label = label.clone();
+        cx.new(|_| Hint(label)).into()
+    }
 }
 
 /// A row of a full-width list card: thin lines between rows, and the card's round corners on

@@ -40,9 +40,9 @@ use crate::desktop_ui::{
     TINT_BLUE, TINT_GRAY, TINT_GREEN, TINT_INDIGO, TINT_ORANGE, TINT_PINK, TINT_PURPLE, TINT_TEAL,
     canvas_button, chip, compact_button, compact_header_plus_button, compact_panel,
     compact_panel_header, compact_plus_button, disclosure_button, empty_message, error_message,
-    glyph, glyph_badge, glyph_button, group_heading, header_button, hint, hotkey_keycaps,
-    icon_chip, icon_label, list_row, listener_status, menu_item, mix_color, navigation_item,
-    page_row, pane_body, pane_content, pane_header, pane_header_with_action,
+    glyph, glyph_badge, glyph_button, group_heading, header_button, hint, hint_text,
+    hotkey_keycaps, icon_chip, icon_label, list_row, listener_status, menu_item, mix_color,
+    navigation_item, page_row, pane_body, pane_content, pane_header, pane_header_with_action,
     pane_header_with_subtitle, pane_list, panel_title, round_row, section_label, segmented_control,
     segmented_item, settings_copy, settings_panel, settings_row, settings_section_label,
     sidebar_frame, sidebar_icon_button, sliding_segmented_control, sliding_segmented_item, tinted,
@@ -1380,6 +1380,10 @@ pub struct AppWindow {
     settings_search_selected: usize,
     history_entries: Vec<HistoryEntry>,
     history_insights: HistoryInsights,
+    /// The Insights calendar: the last year, or one month.
+    activity_view: ActivityView,
+    /// How many months back the month calendar shows (0: this month).
+    activity_months_back: u32,
     /// The newest dictations, shown on Home.
     home_entries: Vec<HistoryEntry>,
     /// The Home row whose text was just copied.
@@ -1592,7 +1596,14 @@ impl AppWindow {
         let profile_name = Self::profile_name_input(&settings.profile_name, cx);
         let mode_editors = Self::mode_editors(&settings, cx);
         let application_catalog = if preview_mode {
-            ApplicationCatalogState::Loaded(Vec::new())
+            // The Insights preview shows real app logos next to its made-up dictations.
+            ApplicationCatalogState::Loaded(
+                if std::env::var_os("HELLO_PREVIEW_ACTIVITY").is_some() {
+                    crate::application_catalog::discover()
+                } else {
+                    Vec::new()
+                },
+            )
         } else {
             ApplicationCatalogState::Loading
         };
@@ -2000,6 +2011,13 @@ impl AppWindow {
             settings_search_selected: 0,
             history_entries: Vec::new(),
             history_insights: HistoryInsights::default(),
+            // Previews can open the month calendar.
+            activity_view: if std::env::var("HELLO_PREVIEW_ACTIVITY").as_deref() == Ok("month") {
+                ActivityView::Month
+            } else {
+                ActivityView::Year
+            },
+            activity_months_back: 0,
             home_entries: Vec::new(),
             home_copied: None,
             home_menu: None,
@@ -2119,7 +2137,10 @@ impl AppWindow {
             }
             window.selected_history = window.history_entries.first().map(|entry| entry.id);
         }
-        if matches!(window.pane, Pane::Modes | Pane::History | Pane::Home) {
+        if matches!(
+            window.pane,
+            Pane::Modes | Pane::History | Pane::Home | Pane::Profile
+        ) {
             window.ensure_application_catalog_load();
         }
         if window.pane == Pane::HudLab {
@@ -2199,7 +2220,11 @@ impl AppWindow {
             }
             Pane::Appearance => self.appearance_clock = Instant::now(),
             Pane::General | Pane::Sounds | Pane::Advanced | Pane::Account => {}
-            Pane::Profile => self.reload_history(cx),
+            Pane::Profile => {
+                self.reload_history(cx);
+                // The app logos under "Where you dictate".
+                self.ensure_application_catalog_load();
+            }
             Pane::Home => {
                 self.reload_home();
                 self.ensure_application_catalog_load();
@@ -5185,133 +5210,84 @@ impl AppWindow {
             .into_any_element()
     }
 
-    /// Insights: plain stat cards, then the details.
-    fn render_profile(&mut self) -> AnyElement {
+    /// Insights: three practical numbers, the activity calendar, then where and how.
+    fn render_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let insights = &self.history_insights;
         let today = crate::history::local_day(now_ms());
-        let streak = insights.streak_days(today);
-        let speed = insights.words_per_minute();
-        let times_typing = speed.map(|wpm| wpm / crate::history::TYPING_WORDS_PER_MINUTE);
-        let bangla = insights.bangla_share();
-        let english = if insights.words == 0 {
-            0.0
+        let width = page_width(window);
+        // The three numbers worth checking: how much this week, the time Hello saved, how
+        // fast you speak.
+        let this_week = insights.words_between(today - 6, today);
+        let last_week = insights.words_between(today - 13, today - 7);
+        let week_note = if last_week == 0 {
+            if this_week == 0 {
+                "Dictate to start counting".to_string()
+            } else {
+                "Nothing the week before".to_string()
+            }
         } else {
-            1.0 - bangla
+            let change = (this_week as f32 / last_week as f32 - 1.0) * 100.0;
+            if change.abs() < 1.0 {
+                "Same as the week before".to_string()
+            } else if change > 0.0 {
+                format!("\u{2191} {change:.0}% from the week before")
+            } else {
+                format!("\u{2193} {:.0}% from the week before", -change)
+            }
         };
-        let speed_card = stat_card(
-            speed.map_or_else(|| "\u{2014}".to_string(), |wpm| format!("{wpm:.0}")),
-            "Words per minute",
-        )
-        .child(
-            div()
-                .mt_3()
-                .text_size(px(12.0))
-                .text_color(rgb(MUTED))
-                .child(match times_typing {
-                    Some(times) if times >= 1.1 => {
-                        format!("About {times:.1}× your typing speed")
+        let saved = insights.time_saved_ms();
+        let speed = insights.words_per_minute();
+        let speed_note = match speed.map(|wpm| wpm / crate::history::TYPING_WORDS_PER_MINUTE) {
+            Some(times) if times >= 1.1 => format!("About {times:.1}\u{d7} your typing speed"),
+            _ => "Measured from your dictations".to_string(),
+        };
+        let numbers = div()
+            .flex()
+            .gap(px(14.0))
+            .child(insight_card(
+                "This week",
+                format_count(this_week),
+                if this_week == 1 { "word" } else { "words" },
+                week_note,
+            ))
+            .child(insight_card(
+                "Time saved",
+                saved.map_or_else(|| "\u{2014}".to_string(), saved_label),
+                "",
+                format!(
+                    "Against typing at {} words a minute",
+                    crate::history::TYPING_WORDS_PER_MINUTE
+                ),
+            ))
+            .child(insight_card(
+                "Speaking speed",
+                speed.map_or_else(|| "\u{2014}".to_string(), |wpm| format!("{wpm:.0}")),
+                if speed.is_some() { "words/min" } else { "" },
+                speed_note,
+            ));
+        let since = match insights.first_at_ms {
+            Some(first) => {
+                let (year, month, date) =
+                    crate::history::civil_date(crate::history::local_day(first));
+                format!(
+                    "Since {} {date}, {year}: {} words in {} {}",
+                    &MONTH_NAMES[(month - 1) as usize][..3],
+                    format_count(insights.words),
+                    format_count(insights.dictations),
+                    if insights.dictations == 1 {
+                        "dictation"
+                    } else {
+                        "dictations"
                     }
-                    _ => "Measured from your dictations".to_string(),
-                }),
-        );
-        let fixes_card = stat_card(format_count(insights.polished), "Fixed by AI polish").child(
-            div()
-                .mt_3()
-                .text_size(px(12.0))
-                .text_color(rgb(MUTED))
-                .child(if insights.polished == 0 {
-                    "Turn on AI polish to tidy dictations on this Mac.".to_string()
-                } else {
-                    format!(
-                        "{:.0}% of your dictations were tidied before they were pasted.",
-                        insights.polished as f32 * 100.0 / insights.dictations.max(1) as f32
-                    )
-                }),
-        );
-        let words_card = stat_card(format_count(insights.words), "Words dictated")
-            .child(
-                div()
-                    .mt_3()
-                    .h(px(8.0))
-                    .w_full()
-                    .flex()
-                    .rounded_full()
-                    .overflow_hidden()
-                    .bg(rgb(0x2a2a2f))
-                    .when(english > 0.0, |bar| {
-                        bar.child(div().h_full().w(relative(english)).bg(rgb(ACCENT)))
-                    })
-                    .when(bangla > 0.0, |bar| {
-                        bar.child(div().h_full().w(relative(bangla)).bg(rgb(POSITIVE)))
-                    }),
-            )
-            .child(
-                div()
-                    .mt_2()
-                    .text_size(px(12.0))
-                    .text_color(rgb(MUTED))
-                    .child(format!(
-                        "English {:.0}% · বাংলা {:.0}%",
-                        english * 100.0,
-                        bangla * 100.0
-                    )),
-            );
-        let kinds = insights.app_kinds();
-        let kinds_total: usize = kinds.iter().map(|(_, count)| count).sum::<usize>().max(1);
-        let apps_count = insights.applications.len();
-        let kinds_card = compact_panel()
-            .p_4()
-            .flex_none()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .mb_2()
-                    .child(
-                        div()
-                            .text_size(px(15.0))
-                            .font_weight(FontWeight::BOLD)
-                            .child("Where you dictate"),
-                    )
-                    .child(small_caps(format!(
-                        "{apps_count} {}",
-                        if apps_count == 1 { "app" } else { "apps" }
-                    ))),
-            )
-            .when(kinds.is_empty(), |card| {
-                card.child(
-                    div()
-                        .text_size(px(12.0))
-                        .text_color(rgb(MUTED))
-                        .child("Dictate into a few apps and you'll see where Hello helps most."),
                 )
-            })
-            .children(kinds.into_iter().map(|(kind, count)| {
-                bar_row(kind.label().to_string(), count as f32 / kinds_total as f32)
-            }));
-        let streak_card = compact_panel()
-            .p_4()
-            .flex_none()
-            .child(
-                div()
-                    .text_size(px(15.0))
-                    .font_weight(FontWeight::BOLD)
-                    .child(format!(
-                        "{streak} day {}",
-                        if streak == 1 { "streak" } else { "streak" }
-                    )),
-            )
-            .child(
-                div()
-                    .text_size(px(12.0))
-                    .text_color(rgb(MUTED))
-                    .child(format!("Longest: {} days", insights.longest_streak())),
-            )
-            .child(div().mt_3().child(streak_grid(insights, today, 36, 11.0)));
+            }
+            None => "Your numbers appear here after your first dictation.".to_string(),
+        };
+        let activity = self.render_activity_card(width, cx);
         let meeting_count = self.meetings.len();
         let meeting_ms: u64 = self.meetings.iter().map(meeting_duration).sum();
         let voices = crate::speakers::load_voices().len();
+        let insights = &self.history_insights;
         div()
             .id("profile-scroll")
             .size_full()
@@ -5330,66 +5306,217 @@ impl AppWindow {
                             .max_w(px(PANE_CONTENT_WIDTH))
                             .flex()
                             .flex_col()
-                            .child(page_title("Insights".to_string()))
+                            .gap(px(14.0))
                             .child(
                                 div()
-                                    .flex()
-                                    .gap(px(14.0))
-                                    .child(speed_card)
-                                    .child(fixes_card)
-                                    .child(words_card),
-                            )
-                            .child(
-                                div()
-                                    .mt(px(14.0))
                                     .flex()
                                     .flex_col()
-                                    .gap(px(14.0))
-                                    .child(kinds_card)
-                                    .child(streak_card),
+                                    .child(page_title("Insights".to_string()).pb(px(4.0)))
+                                    .child(
+                                        div()
+                                            .pb(px(10.0))
+                                            .text_size(px(13.0))
+                                            .text_color(rgb(MUTED))
+                                            .child(since),
+                                    ),
                             )
-                            .child(settings_section_label("LAST 14 DAYS"))
-                            .child(render_daily_words(insights, today))
-                            .child(settings_section_label("TOP APPS"))
-                            .child(render_top_apps(insights))
-                            .child(settings_section_label("MORE"))
-                            .child(render_profile_tiles(&[
-                                (
-                                    Glyph::Text,
-                                    TINT_GRAY,
-                                    "Words today",
-                                    format_count(insights.words_on(today)),
-                                ),
-                                (
-                                    Glyph::Text,
-                                    TINT_GRAY,
-                                    "Words per dictation",
-                                    format_count(insights.words / insights.dictations.max(1)),
-                                ),
-                                (
-                                    Glyph::Text,
-                                    TINT_GRAY,
-                                    "Meeting notes",
-                                    format_count(meeting_count),
-                                ),
-                                (
-                                    Glyph::Text,
-                                    TINT_GRAY,
-                                    "In meetings",
-                                    meeting_length_label(meeting_ms),
-                                ),
-                                (Glyph::Text, TINT_GRAY, "Voices known", format_count(voices)),
-                            ]))
-                            .child(settings_section_label("MILESTONES"))
-                            .child(render_milestones(insights.words))
-                            .child(
-                                div()
-                                    .mt_4()
-                                    .text_size(px(12.0))
-                                    .text_color(rgb(FAINT))
-                                    .child("Counted from your history on this Mac. Nothing is sent anywhere."),
-                            ),
+                            .child(numbers)
+                            .child(activity)
+                            .child(render_rhythm_card(insights))
+                            .child(render_top_apps(insights, &self.application_catalog))
+                            .child(render_quality_card(insights))
+                            .child(render_meetings_card(meeting_count, meeting_ms, voices))
+                            .child(div().text_size(px(12.0)).text_color(rgb(FAINT)).child(
+                                "Counted from your history on this Mac. Nothing is sent anywhere.",
+                            )),
                     ),
+            )
+            .into_any_element()
+    }
+
+    /// The activity card: streak, a Month / Year switch, the green calendar and a legend.
+    fn render_activity_card(&mut self, width: f32, cx: &mut Context<Self>) -> AnyElement {
+        let insights = &self.history_insights;
+        let today = crate::history::local_day(now_ms());
+        let streak = insights.streak_days(today);
+        let longest = insights.longest_streak();
+        let days = |count: usize| if count == 1 { "day" } else { "days" };
+        let view = self.activity_view;
+        let switch = segmented_control()
+            .child(
+                segmented_item(view == ActivityView::Month)
+                    .id("activity-month")
+                    .cursor_pointer()
+                    .child("Month")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.activity_view = ActivityView::Month;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                segmented_item(view == ActivityView::Year)
+                    .id("activity-year")
+                    .cursor_pointer()
+                    .child("Year")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.activity_view = ActivityView::Year;
+                        cx.notify();
+                    })),
+            );
+        let header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .text_size(px(15.0))
+                            .font_weight(FontWeight::BOLD)
+                            .child("Activity"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(rgb(MUTED))
+                            .child(format!(
+                                "{streak}-day streak \u{b7} Longest {longest} {}",
+                                days(longest)
+                            )),
+                    ),
+            )
+            .child(switch);
+        // The card's inner width: the page column less the card's padding.
+        let inner = width - 32.0;
+        let (calendar, summary) = match view {
+            ActivityView::Year => {
+                let (grid, first) = activity_year(insights, today, inner);
+                let words = insights.words_between(first, today);
+                let active = insights.active_days_between(first, today);
+                (
+                    grid,
+                    format!(
+                        "{} words in the last year \u{b7} {active} active {}",
+                        format_count(words),
+                        days(active)
+                    ),
+                )
+            }
+            ActivityView::Month => {
+                let earliest = insights.daily_words.first().map_or(today, |(day, _)| *day);
+                let (year, month) = shift_month(today, self.activity_months_back);
+                let first = crate::history::day_of(year, month, 1);
+                let last = first + i64::from(crate::history::days_in_month(year, month)) - 1;
+                let can_go_back = first > earliest && self.activity_months_back < 120;
+                let can_go_on = self.activity_months_back > 0;
+                let nav = |id: &'static str, icon: Glyph, enabled: bool| {
+                    div()
+                        .id(id)
+                        .size(px(26.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(7.0))
+                        .when(enabled, |button| {
+                            button
+                                .cursor_pointer()
+                                .hover(|button| button.bg(tone(SURFACE_HOVER)))
+                        })
+                        .when(!enabled, |button| button.opacity(0.35))
+                        .child(glyph(icon, 14.0, MUTED))
+                };
+                let month_bar = div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .mb_2()
+                    .child(nav("activity-back", Glyph::Back, can_go_back).when(
+                        can_go_back,
+                        |button| {
+                            button.on_click(cx.listener(|this, _, _, cx| {
+                                this.activity_months_back += 1;
+                                cx.notify();
+                            }))
+                        },
+                    ))
+                    .child(
+                        div()
+                            .min_w(px(120.0))
+                            .text_center()
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(format!("{} {year}", MONTH_NAMES[(month - 1) as usize])),
+                    )
+                    .child(nav("activity-next", Glyph::ChevronRight, can_go_on).when(
+                        can_go_on,
+                        |button| {
+                            button.on_click(cx.listener(|this, _, _, cx| {
+                                this.activity_months_back =
+                                    this.activity_months_back.saturating_sub(1);
+                                cx.notify();
+                            }))
+                        },
+                    ));
+                let shown_last = last.min(today);
+                let words = insights.words_between(first, shown_last);
+                let dictations = insights.dictations_between(first, shown_last);
+                let active = insights.active_days_between(first, shown_last);
+                (
+                    div()
+                        .child(month_bar)
+                        .child(activity_month(insights, today, year, month, inner))
+                        .into_any_element(),
+                    format!(
+                        "{} words \u{b7} {} {} \u{b7} {active} active {}",
+                        format_count(words),
+                        format_count(dictations),
+                        if dictations == 1 {
+                            "dictation"
+                        } else {
+                            "dictations"
+                        },
+                        days(active)
+                    ),
+                )
+            }
+        };
+        let legend = div()
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .text_size(px(11.0))
+            .text_color(rgb(MUTED))
+            .child(div().mr_1().child("Less"))
+            .children((0..5).map(|level| {
+                div()
+                    .size(px(10.0))
+                    .rounded(px(2.0))
+                    .bg(activity_color(level))
+            }))
+            .child(div().ml_1().child("More"));
+        compact_panel()
+            .p_4()
+            .flex_none()
+            .child(header)
+            .child(div().mt_4().child(calendar))
+            .child(
+                div()
+                    .mt_3()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(rgb(MUTED))
+                            .child(summary),
+                    )
+                    .child(legend),
             )
             .into_any_element()
     }
@@ -12377,7 +12504,7 @@ impl AppWindow {
             Pane::General => self.render_general(window, cx),
             Pane::Appearance => self.render_appearance(window, cx),
             Pane::Sounds => self.render_sounds(window, cx),
-            Pane::Profile => self.render_profile(),
+            Pane::Profile => self.render_profile(window, cx),
             Pane::Home => self.render_home(window, cx),
             Pane::Account => self.render_account(),
         }
@@ -12738,12 +12865,58 @@ fn preview_history() -> Option<History> {
         std::env::temp_dir().join(format!("hello-history-preview-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&directory);
     std::fs::create_dir_all(&directory).ok()?;
+    // `HELLO_PREVIEW_ACTIVITY` fills five months of made-up dictations for Insights.
+    let activity = std::env::var_os("HELLO_PREVIEW_ACTIVITY").is_some();
     let mut store = HistoryStore::open(
         directory.join("history.json"),
-        HistoryRetention::Week,
+        if activity {
+            HistoryRetention::Forever
+        } else {
+            HistoryRetention::Week
+        },
         now_ms(),
     );
     let now = now_ms();
+    if activity {
+        let apps = [
+            "Notes",
+            "Messages",
+            "Safari",
+            "Mail",
+            "TextEdit",
+            "Reminders",
+        ];
+        let mut seed: u64 = 7;
+        let mut next = move |range: u64| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % range
+        };
+        for days_ago in 1..150_u64 {
+            // Quieter weekends and a few days off.
+            if next(10) < 3 {
+                continue;
+            }
+            for _ in 0..1 + next(14) {
+                let words = 4 + next(40) as usize;
+                let text = vec!["word"; words].join(" ");
+                let _ = store.record(
+                    HistoryDraft {
+                        kind: HistoryKind::Dictation,
+                        raw_text: text.clone(),
+                        final_text: text,
+                        application: Some(apps[next(apps.len() as u64) as usize].into()),
+                        processing: None,
+                        audio_ms: 400 * words as u64,
+                        inference_ms: 200,
+                        total_ms: 700 + next(900),
+                    },
+                    now.saturating_sub(days_ago * 86_400_000 + next(36_000_000)),
+                );
+            }
+        }
+    }
     let fixtures = [
         (
             26 * 60 * 60 * 1_000,
@@ -13631,7 +13804,7 @@ fn format_count(count: usize) -> String {
 
 /// Hello's release number, shown in the app and used for updates. Keep it equal to
 /// CFBundleShortVersionString in app/Info.plist and the version in Cargo.toml.
-pub(crate) const APP_VERSION: &str = "1.3.2";
+pub(crate) const APP_VERSION: &str = "1.3.3";
 
 /// Hello's logo for the top of the sidebar: the app icon's body without its shadow margin
 /// (`branding/make-icon.py` draws it). Decoded once and shared, so the window doesn't redo
@@ -14362,73 +14535,6 @@ fn render_profile_tiles(tiles: &[(Glyph, u32, &'static str, String)]) -> AnyElem
         .into_any_element()
 }
 
-/// Words dictated on each of the last 14 days, as bars.
-fn render_daily_words(insights: &HistoryInsights, today: i64) -> AnyElement {
-    const WEEKDAYS: [&str; 7] = ["Th", "Fr", "Sa", "Su", "Mo", "Tu", "We"];
-    let days: Vec<(i64, usize)> = (0..14)
-        .rev()
-        .map(|back| (today - back, insights.words_on(today - back)))
-        .collect();
-    let most = days
-        .iter()
-        .map(|(_, words)| *words)
-        .max()
-        .unwrap_or(0)
-        .max(1);
-    compact_panel()
-        .px_4()
-        .pt_4()
-        .pb_3()
-        .flex()
-        .items_end()
-        .gap_2()
-        .children(days.into_iter().map(|(day, words)| {
-            let height = if words == 0 {
-                3.0
-            } else {
-                6.0 + 74.0 * words as f32 / most as f32
-            };
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap_1()
-                .child(
-                    div()
-                        .text_size(px(9.5))
-                        .text_color(rgb(if words == 0 { FAINT } else { MUTED }))
-                        .child(if words == 0 {
-                            String::new()
-                        } else {
-                            format_count(words)
-                        }),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .max_w(px(28.0))
-                        .h(px(height))
-                        .rounded(px(4.0))
-                        .bg(if day == today {
-                            rgb(ACCENT)
-                        } else if words == 0 {
-                            rgb(0x2a2a2e)
-                        } else {
-                            tinted(TINT_BLUE, 0.55)
-                        }),
-                )
-                .child(
-                    div()
-                        .text_size(px(10.0))
-                        .text_color(rgb(if day == today { TEXT } else { FAINT }))
-                        .child(WEEKDAYS[day.rem_euclid(7) as usize]),
-                )
-        }))
-        .into_any_element()
-}
-
 /// A page's big title, as the first thing on the page.
 fn page_title(title: String) -> Div {
     div()
@@ -14613,253 +14719,833 @@ fn one_line(text: impl Into<SharedString>, width: f32) -> Div {
         .child(text.into())
 }
 
-/// A stat card: a big number and a small-caps label. Callers may add lines below.
-fn stat_card(value: String, label: &'static str) -> Div {
+/// Which calendar Insights shows.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum ActivityView {
+    #[default]
+    Year,
+    Month,
+}
+
+const MONTH_NAMES: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+const WEEKDAY_NAMES: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const DAY_NAMES: [&str; 7] = [
+    "Sunday",
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+];
+
+/// The month `back` months before the one `today` is in.
+fn shift_month(today: i64, back: u32) -> (i64, u32) {
+    let (year, month, _) = crate::history::civil_date(today);
+    let index = year * 12 + i64::from(month) - 1 - i64::from(back);
+    (index.div_euclid(12), (index.rem_euclid(12) + 1) as u32)
+}
+
+/// How green a day is, 0 (nothing) to 4, against the busiest day shown.
+fn activity_level(words: usize, most: usize) -> usize {
+    if words == 0 {
+        return 0;
+    }
+    let share = words as f32 / most.max(1) as f32;
+    if share > 0.75 {
+        4
+    } else if share > 0.5 {
+        3
+    } else if share > 0.25 {
+        2
+    } else {
+        1
+    }
+}
+
+/// GitHub's contribution greens, for the dark and the light look.
+fn activity_color(level: usize) -> gpui::Rgba {
+    let light = crate::desktop_ui::is_light();
+    gpui::rgb(match (light, level) {
+        (true, 0) => 0xebedf0,
+        (true, 1) => 0x9be9a8,
+        (true, 2) => 0x40c463,
+        (true, 3) => 0x30a14e,
+        (true, _) => 0x216e39,
+        (false, 0) => 0x2a2a2f,
+        (false, 1) => 0x0e4429,
+        (false, 2) => 0x006d32,
+        (false, 3) => 0x26a641,
+        (false, _) => 0x39d353,
+    })
+}
+
+/// "Mon, Dec 21, 2026: 1,245 words in 26 dictations", for a day's hover.
+fn activity_day_text(insights: &HistoryInsights, day: i64) -> String {
+    let (year, month, date) = crate::history::civil_date(day);
+    let when = format!(
+        "{}, {} {date}, {year}",
+        WEEKDAY_NAMES[crate::history::weekday(day) as usize],
+        &MONTH_NAMES[(month - 1) as usize][..3]
+    );
+    let words = insights.words_on(day);
+    if words == 0 {
+        return format!("{when}: no dictations");
+    }
+    let dictations = insights.dictations_on(day);
+    format!(
+        "{when}: {} {} in {dictations} {}",
+        format_count(words),
+        if words == 1 { "word" } else { "words" },
+        if dictations == 1 {
+            "dictation"
+        } else {
+            "dictations"
+        }
+    )
+}
+
+/// The last year as GitHub draws it: a column per week, Sunday on top, month names above
+/// and Mon / Wed / Fri at the side. Fewer weeks when the window is narrow. Returns the grid
+/// and its first day.
+fn activity_year(insights: &HistoryInsights, today: i64, width: f32) -> (AnyElement, i64) {
+    const GAP: f32 = 3.0;
+    const LABELS: f32 = 30.0;
+    let room = (width - LABELS).max(100.0);
+    let mut weeks = 53_i64;
+    let mut cell = (room / weeks as f32 - GAP).floor().min(14.0);
+    if cell < 8.0 {
+        cell = 8.0;
+        weeks = ((room / (cell + GAP)).floor() as i64).max(10);
+    }
+    let first = today - i64::from(crate::history::weekday(today)) - (weeks - 1) * 7;
+    let most = (first..=today)
+        .map(|day| insights.words_on(day))
+        .max()
+        .unwrap_or(0);
+    let step = cell + GAP;
+    // A month's name over the first week that starts in it, when there is room for it.
+    let mut months = Vec::new();
+    let mut last_label: Option<i64> = None;
+    for week in 0..weeks {
+        let start = first + week * 7;
+        let (_, month, date) = crate::history::civil_date(start);
+        let starts_month = date <= 7;
+        if (week == 0 && date <= 21) || (week > 0 && starts_month) {
+            if last_label.is_none_or(|previous| week - previous >= 3) {
+                months.push((week, &MONTH_NAMES[(month - 1) as usize][..3]));
+                last_label = Some(week);
+            }
+        }
+    }
+    let month_row = div()
+        .relative()
+        .h(px(16.0))
+        .children(months.into_iter().map(|(week, name)| {
+            div()
+                .absolute()
+                .left(px(LABELS + week as f32 * step))
+                .top_0()
+                .text_size(px(10.5))
+                .text_color(rgb(MUTED))
+                .child(name)
+        }));
+    let weekday_column = div()
+        .w(px(LABELS))
+        .flex_none()
+        .flex()
+        .flex_col()
+        .gap(px(GAP))
+        .children((0..7).map(|row| {
+            div()
+                .h(px(cell))
+                .flex()
+                .items_center()
+                .text_size(px(10.0))
+                .text_color(rgb(MUTED))
+                .child(match row {
+                    1 => "Mon",
+                    3 => "Wed",
+                    5 => "Fri",
+                    _ => "",
+                })
+        }));
+    let grid = div().flex().gap(px(GAP)).children((0..weeks).map(|week| {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(GAP))
+            .children((0..7).map(|row| {
+                let day = first + week * 7 + row;
+                let square = div().size(px(cell)).rounded(px(2.5));
+                if day > today {
+                    return square.into_any_element();
+                }
+                let words = insights.words_on(day);
+                square
+                    .id(("activity-day", day.max(0) as usize))
+                    .bg(activity_color(activity_level(words, most)))
+                    .when(day == today, |square| {
+                        square.border_1().border_color(rgb(MUTED))
+                    })
+                    .tooltip(hint_text(activity_day_text(insights, day)))
+                    .into_any_element()
+            }))
+    }));
+    (
+        div()
+            .child(month_row)
+            .child(div().flex().child(weekday_column).child(grid))
+            .into_any_element(),
+        first,
+    )
+}
+
+/// One month as a wall calendar: a square per day with its date and word count, green as
+/// in the year view.
+fn activity_month(
+    insights: &HistoryInsights,
+    today: i64,
+    year: i64,
+    month: u32,
+    width: f32,
+) -> AnyElement {
+    const GAP: f32 = 6.0;
+    let first = crate::history::day_of(year, month, 1);
+    let length = i64::from(crate::history::days_in_month(year, month));
+    let lead = i64::from(crate::history::weekday(first));
+    let most = (first..first + length)
+        .map(|day| insights.words_on(day))
+        .max()
+        .unwrap_or(0);
+    let cell_width = ((width - 6.0 * GAP) / 7.0).floor();
+    let rows = (lead + length + 6) / 7;
+    let light = crate::desktop_ui::is_light();
+    let head = div()
+        .flex()
+        .gap(px(GAP))
+        .mb(px(6.0))
+        .children(WEEKDAY_NAMES.map(|name| {
+            div()
+                .w(px(cell_width))
+                .text_size(px(10.5))
+                .text_color(rgb(MUTED))
+                .child(name)
+        }));
+    let weeks = (0..rows).map(|row| {
+        div()
+            .flex()
+            .gap(px(GAP))
+            .children((0..7).map(move |column| {
+                let slot = row * 7 + column - lead;
+                let cell = div().w(px(cell_width)).h(px(54.0)).rounded(px(8.0));
+                if slot < 0 || slot >= length {
+                    return cell.into_any_element();
+                }
+                let day = first + slot;
+                let date = slot + 1;
+                if day > today {
+                    return cell
+                        .border_1()
+                        .border_color(tone(LINE))
+                        .p(px(7.0))
+                        .text_size(px(11.5))
+                        .text_color(rgb(FAINT))
+                        .child(date.to_string())
+                        .into_any_element();
+                }
+                let words = insights.words_on(day);
+                let level = activity_level(words, most);
+                // Dark green squares need light text in either look.
+                let strong = level >= 3 || (!light && level >= 1);
+                let (text, soft) = if strong {
+                    (gpui::rgb(0xffffff), gpui::rgba(0xffffffcc))
+                } else if level >= 1 {
+                    (rgb(TEXT), rgb(TEXT_SOFT))
+                } else {
+                    (rgb(TEXT), rgb(MUTED))
+                };
+                cell.id(("activity-date", day.max(0) as usize))
+                    .bg(activity_color(level))
+                    .when(day == today, |cell| {
+                        cell.border_1().border_color(rgb(MUTED))
+                    })
+                    .p(px(7.0))
+                    .flex()
+                    .flex_col()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(text)
+                            .child(date.to_string()),
+                    )
+                    .when(words > 0, |cell| {
+                        cell.child(
+                            div()
+                                .truncate()
+                                .text_size(px(10.5))
+                                .text_color(soft)
+                                .child(format!("{} words", format_count(words))),
+                        )
+                    })
+                    .tooltip(hint_text(activity_day_text(insights, day)))
+                    .into_any_element()
+            }))
+    });
+    div()
+        .child(head)
+        .child(div().flex().flex_col().gap(px(GAP)).children(weeks))
+        .into_any_element()
+}
+
+/// An Insights number card: what it is, the number with its unit in smaller type, and a
+/// line saying what it means.
+fn insight_card(label: &'static str, value: String, unit: &'static str, note: String) -> Div {
     compact_panel()
         .flex_1()
         .min_w_0()
         .p_4()
-        .child(
-            div()
-                .text_size(px(24.0))
-                .font_weight(FontWeight::BOLD)
-                .text_color(rgb(TEXT))
-                .truncate()
-                .child(value),
-        )
-        .child(small_caps(label.to_string()))
-}
-
-/// One labelled bar: name, track and percent.
-fn bar_row(name: String, share: f32) -> AnyElement {
-    div()
-        .my(px(7.0))
         .flex()
-        .items_center()
-        .gap(px(10.0))
+        .flex_col()
+        .gap(px(4.0))
         .child(
             div()
-                .w(px(150.0))
-                .flex_none()
                 .truncate()
                 .text_size(px(12.5))
-                .text_color(rgb(TEXT))
-                .child(name),
-        )
-        .child(
-            div()
-                .flex_1()
-                .h(px(8.0))
-                .rounded_full()
-                .bg(rgb(0x2a2a2f))
-                .overflow_hidden()
-                .child(
-                    div()
-                        .h_full()
-                        .w(relative(share))
-                        .rounded_full()
-                        .bg(rgb(ACCENT)),
-                ),
-        )
-        .child(
-            div()
-                .w(px(40.0))
-                .flex_none()
-                .text_right()
-                .text_size(px(12.0))
+                .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(MUTED))
-                .child(format!("{:.0}%", share * 100.0)),
+                .child(label),
         )
-        .into_any_element()
-}
-
-/// A compact streak calendar: `weeks` columns of days, darker for more words.
-fn streak_grid(insights: &HistoryInsights, today: i64, weeks: i64, cell: f32) -> AnyElement {
-    let weekday = local_time(now_ms()).map_or(0, |fields| i64::from(fields.tm_wday.rem_euclid(7)));
-    let first = today - weekday - (weeks - 1) * 7;
-    let most = (0..weeks * 7)
-        .map(|offset| insights.words_on(first + offset))
-        .max()
-        .unwrap_or(0)
-        .max(1);
-    div()
-        .flex()
-        .gap(px(3.0))
-        .children((0..weeks).map(|week| {
+        .child(
             div()
                 .flex()
-                .flex_col()
-                .gap(px(3.0))
-                .children((0..7).map(move |day_of_week| {
-                    let day = first + week * 7 + day_of_week;
-                    let words = insights.words_on(day);
-                    let fill = if day > today {
-                        None
-                    } else if words == 0 {
-                        Some(rgb(0x2a2a2f))
-                    } else {
-                        let share = words as f32 / most as f32;
-                        Some(tinted(
-                            ACCENT,
-                            if share > 0.66 {
-                                1.0
-                            } else if share > 0.33 {
-                                0.75
-                            } else if share > 0.1 {
-                                0.55
-                            } else {
-                                0.35
-                            },
-                        ))
-                    };
+                .items_baseline()
+                .gap(px(5.0))
+                .overflow_x_hidden()
+                .child(
                     div()
-                        .size(px(cell))
+                        .flex_none()
+                        .text_size(px(22.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(TEXT))
+                        .child(value),
+                )
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(13.0))
+                        .text_color(rgb(MUTED))
+                        .child(unit),
+                ),
+        )
+        .child(div().text_size(px(12.0)).text_color(rgb(MUTED)).child(note))
+}
+
+/// The title of an Insights card and the one line under it.
+fn insight_head(title: &'static str, summary: String) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .child(
+            div()
+                .text_size(px(15.0))
+                .font_weight(FontWeight::BOLD)
+                .child(title),
+        )
+        .child(
+            div()
+                .text_size(px(12.0))
+                .text_color(rgb(MUTED))
+                .child(summary),
+        )
+}
+
+/// A row in an Insights card: a name with a short explanation, and its value on the right.
+fn insight_row(index: usize, label: &'static str, note: String, value: String) -> Div {
+    div()
+        .py(px(10.0))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_4()
+        .when(index > 0, |row| row.border_t_1().border_color(tone(LINE)))
+        .child(
+            div()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(1.0))
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(label),
+                )
+                .child(div().text_size(px(11.5)).text_color(rgb(MUTED)).child(note)),
+        )
+        .child(
+            div()
+                .flex_none()
+                .text_size(px(14.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(value),
+        )
+}
+
+/// A part of a whole as a percentage, with "under 1%" rather than a misleading 0%.
+fn share_label(part: usize, whole: usize) -> String {
+    let share = part as f32 * 100.0 / whole.max(1) as f32;
+    if part > 0 && share < 1.0 {
+        "under 1%".to_string()
+    } else {
+        format!("{share:.0}%")
+    }
+}
+
+/// Time saved, rounded for reading: "4 h 12 min", "35 min", "Under a minute".
+fn saved_label(milliseconds: u64) -> String {
+    let minutes = milliseconds / 60_000;
+    match minutes {
+        0 => "Under a minute".to_string(),
+        1..=59 => format!("{minutes} min"),
+        _ => format!("{} h {} min", minutes / 60, minutes % 60),
+    }
+}
+
+/// An hour of the day as people say it: "12 am", "9 am", "3 pm".
+fn hour_label(hour: usize) -> String {
+    match hour % 24 {
+        0 => "12 am".to_string(),
+        hour @ 1..=11 => format!("{hour} am"),
+        12 => "12 pm".to_string(),
+        hour => format!("{} pm", hour - 12),
+    }
+}
+
+/// Which part of the day an hour is in.
+fn part_of_day(hour: usize) -> &'static str {
+    match hour {
+        5..=11 => "morning",
+        12..=16 => "afternoon",
+        17..=21 => "evening",
+        _ => "night",
+    }
+}
+
+/// Green bars that grow from the bottom, one per value, with a hover text each.
+fn rhythm_bars(
+    id: &'static str,
+    values: &[usize],
+    height: f32,
+    gap: f32,
+    hover: impl Fn(usize, usize) -> String,
+) -> Div {
+    let most = values.iter().copied().max().unwrap_or(0);
+    div()
+        .h(px(height))
+        .flex()
+        .items_end()
+        .gap(px(gap))
+        .children(values.iter().enumerate().map(|(index, &words)| {
+            let level = activity_level(words, most);
+            let share = words as f32 / most.max(1) as f32;
+            div()
+                .id((id, index))
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .flex()
+                .items_end()
+                .tooltip(hint_text(hover(index, words)))
+                .child(
+                    div()
+                        .w_full()
+                        .h(px((height * share).max(4.0)))
                         .rounded(px(3.0))
-                        .when_some(fill, |square, fill| square.bg(fill))
-                }))
+                        .bg(activity_color(level)),
+                )
         }))
+}
+
+/// Labels under a bar chart, at the given positions only.
+fn rhythm_axis(count: usize, gap: f32, label: impl Fn(usize) -> Option<String>) -> Div {
+    div()
+        .mt(px(6.0))
+        .flex()
+        .gap(px(gap))
+        .children((0..count).map(|index| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .whitespace_nowrap()
+                .text_size(px(10.5))
+                .text_color(rgb(MUTED))
+                .child(label(index).unwrap_or_default())
+        }))
+}
+
+/// When you dictate: words by hour of the day and by day of the week.
+fn render_rhythm_card(insights: &HistoryInsights) -> AnyElement {
+    let hours = &insights.hourly_words;
+    let days = &insights.weekday_words;
+    let card = compact_panel().p_4().flex_none();
+    if insights.words == 0 {
+        return card
+            .child(insight_head(
+                "When you dictate",
+                "Your busiest hours and days will show here.".to_string(),
+            ))
+            .into_any_element();
+    }
+    let busiest_hour = (0..24)
+        .max_by_key(|&hour| (hours[hour], 24 - hour))
+        .unwrap_or(0);
+    let busiest_day = (0..7).max_by_key(|&day| (days[day], 7 - day)).unwrap_or(0);
+    let mut parts = [
+        ("morning", 0usize),
+        ("afternoon", 0),
+        ("evening", 0),
+        ("night", 0),
+    ];
+    for (hour, words) in hours.iter().enumerate() {
+        let part = part_of_day(hour);
+        if let Some(slot) = parts.iter_mut().find(|(name, _)| *name == part) {
+            slot.1 += words;
+        }
+    }
+    let (part, part_words) = parts
+        .iter()
+        .copied()
+        .max_by_key(|(_, words)| *words)
+        .unwrap_or(("morning", 0));
+    let summary = format!(
+        "Mostly in the {part} ({:.0}% of words) \u{b7} Busiest hour {} \u{b7} Busiest day {}",
+        part_words as f32 * 100.0 / insights.words.max(1) as f32,
+        hour_label(busiest_hour),
+        DAY_NAMES[busiest_day]
+    );
+    let words_text = |words: usize| {
+        format!(
+            "{} {}",
+            format_count(words),
+            if words == 1 { "word" } else { "words" }
+        )
+    };
+    let small_title = |text: &'static str| {
+        div()
+            .mb(px(8.0))
+            .text_size(px(11.5))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(rgb(MUTED))
+            .child(text)
+    };
+    card.child(insight_head("When you dictate", summary))
+        .child(
+            div()
+                .mt_4()
+                .child(small_title("By hour of the day"))
+                .child(rhythm_bars(
+                    "rhythm-hour",
+                    hours,
+                    64.0,
+                    3.0,
+                    |hour, words| {
+                        format!(
+                            "{} to {}: {}",
+                            hour_label(hour),
+                            hour_label(hour + 1),
+                            words_text(words)
+                        )
+                    },
+                ))
+                .child(rhythm_axis(24, 3.0, |hour| {
+                    (hour % 6 == 0).then(|| hour_label(hour))
+                })),
+        )
+        .child(
+            div()
+                .mt_4()
+                .child(small_title("By day of the week"))
+                .child(rhythm_bars("rhythm-day", days, 48.0, 8.0, |day, words| {
+                    format!("{}: {}", DAY_NAMES[day], words_text(words))
+                }))
+                .child(rhythm_axis(7, 8.0, |day| {
+                    Some(WEEKDAY_NAMES[day].to_string())
+                })),
+        )
         .into_any_element()
 }
 
-fn render_top_apps(insights: &HistoryInsights) -> AnyElement {
-    let total = insights.dictations.max(1);
-    let rows: Vec<AnyElement> = insights
-        .applications
+/// How Hello is working for you: wait, AI polish, languages and sizes.
+fn render_quality_card(insights: &HistoryInsights) -> AnyElement {
+    let mut rows: Vec<(&'static str, String, String)> = Vec::new();
+    if let Some(wait) = insights.median_wait_ms() {
+        rows.push((
+            "Text ready in",
+            "Typical wait after you stop talking".to_string(),
+            format!("{:.1} s", wait as f32 / 1_000.0),
+        ));
+    }
+    if insights.polished == 0 && insights.polish_fallbacks == 0 {
+        rows.push((
+            "AI polish",
+            "It hasn't changed any of your dictations yet".to_string(),
+            "Not used".to_string(),
+        ));
+    } else {
+        rows.push((
+            "AI polish",
+            "Dictations the local AI tidied before pasting".to_string(),
+            share_label(insights.polished, insights.dictations),
+        ));
+    }
+    if insights.polish_fallbacks > 0 {
+        rows.push((
+            "Polish gave up",
+            "Your spoken text was pasted as it was".to_string(),
+            format!(
+                "{} {}",
+                format_count(insights.polish_fallbacks),
+                if insights.polish_fallbacks == 1 {
+                    "time"
+                } else {
+                    "times"
+                }
+            ),
+        ));
+    }
+    if insights.words > 0 {
+        let bangla = insights.bangla_share() * 100.0;
+        rows.push((
+            "Languages",
+            if insights.bangla_words == 0 {
+                "No Bangla words yet".to_string()
+            } else {
+                "Share of your words in each language".to_string()
+            },
+            if insights.bangla_words == 0 {
+                "English 100%".to_string()
+            } else {
+                format!(
+                    "English {:.0}% \u{b7} \u{9ac}\u{9be}\u{982}\u{9b2}\u{9be} {bangla:.0}%",
+                    100.0 - bangla
+                )
+            },
+        ));
+    }
+    if insights.dictations > 0 {
+        rows.push((
+            "Dictation length",
+            format!("Longest {} words", format_count(insights.longest_words)),
+            format!(
+                "{} words on average",
+                format_count(insights.words / insights.dictations.max(1))
+            ),
+        ));
+    }
+    let summary = if rows.is_empty() {
+        "Speed, AI polish and languages will show here.".to_string()
+    } else {
+        "How fast your text comes and what happens to it".to_string()
+    };
+    compact_panel()
+        .p_4()
+        .flex_none()
+        .child(insight_head("How Hello is working", summary))
+        .child(
+            div().mt_2().children(
+                rows.into_iter()
+                    .enumerate()
+                    .map(|(index, (label, note, value))| insight_row(index, label, note, value)),
+            ),
+        )
+        .into_any_element()
+}
+
+/// Meetings: notes, time and voices, or one line when there are none.
+fn render_meetings_card(count: usize, milliseconds: u64, voices: usize) -> AnyElement {
+    let card = compact_panel().p_4().flex_none();
+    if count == 0 {
+        return card
+            .child(insight_head(
+                "Meetings",
+                "No meeting notes yet. Notetaker writes notes from your calls.".to_string(),
+            ))
+            .into_any_element();
+    }
+    card.child(insight_head(
+        "Meetings",
+        format!(
+            "{} {} \u{b7} {} in meetings",
+            format_count(count),
+            if count == 1 {
+                "meeting note"
+            } else {
+                "meeting notes"
+            },
+            meeting_length_label(milliseconds)
+        ),
+    ))
+    .child(
+        div()
+            .mt_2()
+            .child(insight_row(
+                0,
+                "Meeting notes",
+                "Calls Notetaker wrote up".to_string(),
+                format_count(count),
+            ))
+            .child(insight_row(
+                1,
+                "Time in meetings",
+                "Length of all recorded calls".to_string(),
+                meeting_length_label(milliseconds),
+            ))
+            .child(insight_row(
+                2,
+                "Voices known",
+                "People Notetaker can name by voice".to_string(),
+                format_count(voices),
+            )),
+    )
+    .into_any_element()
+}
+
+/// Where you dictate: the apps with the most words, as green bars.
+fn render_top_apps(insights: &HistoryInsights, catalog: &ApplicationCatalogState) -> AnyElement {
+    const SHOWN: usize = 6;
+    let card = compact_panel().p_4().flex_none();
+    let apps = &insights.application_words;
+    if apps.is_empty() {
+        return card
+            .child(insight_head(
+                "Where you dictate",
+                "Apps you dictate into will show here.".to_string(),
+            ))
+            .into_any_element();
+    }
+    let total = apps.iter().map(|(_, words)| words).sum::<usize>().max(1);
+    let most = apps.first().map_or(1, |(_, words)| (*words).max(1));
+    let (top, top_words) = &apps[0];
+    let summary = format!(
+        "{} {} \u{b7} Most words in {top} ({:.0}%)",
+        apps.len(),
+        if apps.len() == 1 { "app" } else { "apps" },
+        *top_words as f32 * 100.0 / total as f32
+    );
+    let rows = apps
         .iter()
-        .take(5)
+        .take(SHOWN)
         .enumerate()
-        .map(|(index, (name, count))| {
-            let share = *count as f32 / total as f32;
+        .map(|(index, (name, words))| {
+            let dictations = insights
+                .applications
+                .iter()
+                .find(|(known, _)| known == name)
+                .map_or(0, |(_, count)| *count);
             div()
-                .px_4()
-                .py(px(10.0))
+                .id(("top-app", index))
+                .py(px(7.0))
                 .flex()
                 .items_center()
                 .gap_3()
-                .when(index > 0, |row| row.border_t_1().border_color(tone(LINE)))
+                .tooltip(hint_text(format!(
+                    "{name}: {} words in {} {}",
+                    format_count(*words),
+                    format_count(dictations),
+                    if dictations == 1 {
+                        "dictation"
+                    } else {
+                        "dictations"
+                    }
+                )))
+                .child(application_icon(
+                    catalog.application_named(name),
+                    Some(name),
+                    28.0,
+                ))
                 .child(
                     div()
                         .w(px(150.0))
                         .flex_none()
-                        .overflow_x_hidden()
-                        .truncate()
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(name.clone()),
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(13.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(name.clone()),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(11.0))
+                                .text_color(rgb(MUTED))
+                                .child(crate::history::AppKind::of(name).label()),
+                        ),
                 )
                 .child(
                     div()
                         .flex_1()
-                        .h(px(6.0))
+                        .h(px(8.0))
                         .rounded_full()
-                        .bg(rgb(0x2a2a2e))
+                        .bg(activity_color(0))
                         .child(
                             div()
                                 .h_full()
-                                .w(relative(share))
+                                .w(relative(*words as f32 / most as f32))
                                 .rounded_full()
-                                .bg(tinted(TINT_ORANGE, 0.8)),
+                                .bg(activity_color(3)),
                         ),
                 )
                 .child(
                     div()
-                        .w(px(110.0))
+                        .w(px(130.0))
                         .flex_none()
-                        .text_size(px(11.0))
+                        .flex()
+                        .justify_end()
+                        .text_size(px(12.0))
                         .text_color(rgb(MUTED))
                         .child(format!(
-                            "{} {} · {:.0}%",
-                            format_count(*count),
-                            if *count == 1 {
-                                "dictation"
-                            } else {
-                                "dictations"
-                            },
-                            share * 100.0
+                            "{} words \u{b7} {}",
+                            format_count(*words),
+                            share_label(*words, total)
                         )),
                 )
-                .into_any_element()
+        });
+    let more = apps.len().saturating_sub(SHOWN);
+    card.child(insight_head("Where you dictate", summary))
+        .child(div().mt_3().children(rows))
+        .when(more > 0, |card| {
+            card.child(
+                div()
+                    .mt_1()
+                    .text_size(px(11.5))
+                    .text_color(rgb(FAINT))
+                    .child(format!(
+                        "and {more} more {}",
+                        if more == 1 { "app" } else { "apps" }
+                    )),
+            )
         })
-        .collect();
-    if rows.is_empty() {
-        return compact_panel()
-            .px_4()
-            .py_3()
-            .text_size(px(11.5))
-            .text_color(rgb(MUTED))
-            .child("Apps you dictate into will appear here.")
-            .into_any_element();
-    }
-    compact_panel().children(rows).into_any_element()
-}
-
-const WORD_MILESTONES: [(usize, &str); 4] = [
-    (1_000, "First thousand"),
-    (10_000, "Ten thousand"),
-    (50_000, "Fifty thousand"),
-    (100_000, "Hundred thousand"),
-];
-
-fn render_milestones(words: usize) -> AnyElement {
-    div()
-        .flex()
-        .flex_row()
-        .gap_3()
-        .children(WORD_MILESTONES.into_iter().map(|(goal, title)| {
-            let progress = (words as f32 / goal as f32).clamp(0.0, 1.0);
-            let reached = words >= goal;
-            compact_panel()
-                .flex_1()
-                .min_w(px(0.0))
-                .px_3()
-                .py_3()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(title),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(10.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(if reached { POSITIVE } else { FAINT }))
-                                .child(if reached {
-                                    "UNLOCKED".to_string()
-                                } else {
-                                    format!("{:.0}%", progress * 100.0)
-                                }),
-                        ),
-                )
-                .child(
-                    div()
-                        .h(px(4.0))
-                        .w_full()
-                        .rounded_full()
-                        .bg(rgb(0x2a2a2a))
-                        .child(
-                            div()
-                                .h_full()
-                                .w(relative(progress))
-                                .rounded_full()
-                                .bg(rgb(if reached { POSITIVE } else { ACCENT })),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(rgb(MUTED))
-                        .child(format!("{} words", format_count(goal))),
-                )
-        }))
         .into_any_element()
 }
 
@@ -18079,5 +18765,20 @@ mod tests {
             personal_workspace_state(true, false, &status),
             PersonalWorkspaceState::Ready
         );
+    }
+
+    #[test]
+    fn insights_labels_read_plainly() {
+        assert_eq!(super::hour_label(0), "12 am");
+        assert_eq!(super::hour_label(9), "9 am");
+        assert_eq!(super::hour_label(12), "12 pm");
+        assert_eq!(super::hour_label(23), "11 pm");
+        assert_eq!(super::hour_label(24), "12 am");
+        assert_eq!(super::saved_label(30_000), "Under a minute");
+        assert_eq!(super::saved_label(35 * 60_000), "35 min");
+        assert_eq!(super::saved_label(368 * 60_000), "6 h 8 min");
+        assert_eq!(super::share_label(0, 10), "0%");
+        assert_eq!(super::share_label(1, 500), "under 1%");
+        assert_eq!(super::share_label(19, 100), "19%");
     }
 }

@@ -38,7 +38,7 @@ Metal, so dictation is fast and works offline.
 </p>
 <p align="center">
   <img src="docs/screenshots/history.png" width="49%" alt="History: what was pasted and what was said" />
-  <img src="docs/screenshots/insights.png" width="49%" alt="Insights: speed, apps and streak" />
+  <img src="docs/screenshots/insights.png" width="49%" alt="Insights: time saved, activity calendar and when you dictate" />
 </p>
 <p align="center">
   <img src="docs/screenshots/transforms.png" width="49%" alt="Transforms: rewrite selected text with one key" />

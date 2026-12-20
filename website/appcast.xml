@@ -5,22 +5,16 @@
     <link>https://hello.minutecampus.com/appcast.xml</link>
     <language>en</language>
     <item>
-      <title>Hello 1.1.5</title>
-      <pubDate>Sun, 20 Dec 2026 18:02:57 +0000</pubDate>
-      <sparkle:version>17</sparkle:version>
-      <sparkle:shortVersionString>1.1.5</sparkle:shortVersionString>
+      <title>Hello 1.1.6</title>
+      <pubDate>Sun, 20 Dec 2026 18:20:21 +0000</pubDate>
+      <sparkle:version>18</sparkle:version>
+      <sparkle:shortVersionString>1.1.6</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
-      <description><![CDATA[<h2>Hello 1.1.5</h2><ul><li>Dictation no longer stops by itself right after you press the shortcut when the Mac is busy.</li>
-<li>If a meeting recording breaks off, Hello still writes the transcript up to that moment. Failed and interrupted meetings have a Transcribe again button.</li>
-<li>Changing headphones during a call no longer ends the meeting notes.</li>
-<li>Saying "new line", "scratch that" or "press enter" inside a normal sentence is written as you said it.</li>
-<li>The sound comes back if Hello stops while it was muted for a dictation.</li>
-<li>With Universal Control, a dictation that has no app to go to stays on the clipboard.</li>
-<li>Deleted a dictation by mistake? Click Undo.</li>
-<li>Words Hello learns while the Dictionary page is open are kept, and a settings file that can't be read is kept as a copy.</li></ul>]]></description>
-      <enclosure url="https://github.com/dhruba-datta/hello/releases/download/v1.1.5/Hello.dmg"
-        length="40578360" type="application/octet-stream"
-        sparkle:edSignature="xJPzj7Gixuhv+H5ZDNhOA4t98SCBHbmusaBK9bBBrhnwiQFc5MQV5Ox6Fdsw3VjW5+Mx/oUKhDST49o65jjSCQ==" />
+      <description><![CDATA[<h2>Hello 1.1.6</h2><ul><li>Two Macs with Universal Control: Hello no longer opens on the Mac you just left. While your mouse is on the other Mac, the dictation shortcut is ignored here, and a short message tells you to click there once, then dictate.</li>
+<li>Install this version on both Macs: each one only checks for itself.</li></ul>]]></description>
+      <enclosure url="https://github.com/dhruba-datta/hello/releases/download/v1.1.6/Hello.dmg"
+        length="40562499" type="application/octet-stream"
+        sparkle:edSignature="AH71k96AXFjupDJgki4w0xBOiwOt2WjWeDPJHjVKdb4Eb9M55by9mxxFFllTZ0KVI+IGvCRaUf9tl9/I+hyeDQ==" />
     </item>
   </channel>
 </rss>

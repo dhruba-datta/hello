@@ -22,7 +22,7 @@ recording indicator). Read this before changing behaviour.
 |------|---------|
 | App shell | `main` (CLI, previews, startup), `app_window` (window, pages, Settings sheet), `desktop_ui` (colours, controls, icons), `status_item`, `login_item`, `onboarding`, `permission_guide` + `native/permission_guide.m`, `notice`, `relaunch`, `sparkle`, `ui_watchdog`, `window_key_fix`, `window_zoom`, `settings_search`, `instance` |
 | Settings | `app_settings` (persisted settings and runtime switches), `app_paths`, `config` |
-| Audio and shortcuts | `audio`, `dictation_audio`, `suppression` (event tap and shortcut state machine), `keyboard`, `shortcut_clashes`, `recording_environment`, `microphone_activity` |
+| Audio and shortcuts | `audio`, `dictation_audio`, `suppression` (event tap and shortcut state machine), `keyboard`, `shortcut_clashes`, `universal_control` (which Mac the pointer is on), `recording_environment`, `microphone_activity` |
 | Dictation pipeline | `recognition` (listener), `dictation` (capture and resampling), `parakeet` (model runtime, language routing, Bangla + English mixing, text pipeline), `transcription*` (catalog, downloads, service), `gguf_session`, `apple_speech`, `moonshine` |
 | Text | `smart_editing`, `polish` (on-device AI polish), `polish_ahead` (polishing while the owner still speaks), `transforms`, `dictionary`, `corrections` (learning from fixes), `dictation_processor` (Modes), `text_replacements`, `spoken_text`, `paste`, `context`, `accessibility` |
 | Indicator | `dictation_indicator` + `dictation_indicator.metal` (Rust and Metal uniform layouts must match), `hands_free_buttons` |

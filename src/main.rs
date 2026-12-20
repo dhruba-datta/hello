@@ -133,6 +133,8 @@ mod typing_overlay;
 #[cfg(target_os = "macos")]
 mod ui_watchdog;
 #[cfg(target_os = "macos")]
+mod universal_control;
+#[cfg(target_os = "macos")]
 mod window_key_fix;
 #[cfg(target_os = "macos")]
 mod window_zoom;

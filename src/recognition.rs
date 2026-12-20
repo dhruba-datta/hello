@@ -331,6 +331,7 @@ pub fn listen(
     }
 
     let mut hands_free_shown = false;
+    let mut refused_press = crate::universal_control::RefusedPress::default();
     while !shutdown.load(Ordering::Relaxed) {
         if let Some(controls) = &controls {
             while let Ok(control) = controls.try_recv() {
@@ -816,6 +817,18 @@ pub fn listen(
                 if matches!(action, HotkeyAction::PasteLast | HotkeyAction::PasteMeeting) {
                     voice = None;
                 }
+                if voice.is_none()
+                    && matches!(action, HotkeyAction::Start)
+                    && crate::universal_control::pointer_is_on_another_mac()
+                {
+                    tracing::info!("shortcut ignored: the pointer is on another Mac");
+                    hotkeys.suppress_until_release();
+                    // A double tap is always meant as a dictation.
+                    if refused_press.refuse(capture_at) || crate::app_settings::double_tap_only() {
+                        crate::universal_control::explain();
+                    }
+                    continue;
+                }
                 if voice.is_none() {
                     let accepted = handle_hotkey_action(
                         action,
@@ -841,6 +854,9 @@ pub fn listen(
             && input_monitor.pending_events().oldest().is_none()
         {
             hotkeys.recover_stale_keys();
+        }
+        if refused_press.held_long_enough(CaptureInstant::now(), || hotkeys.is_physically_held()) {
+            crate::universal_control::explain();
         }
         // Finish and Cancel buttons beside the indicator while locked hands-free.
         let hands_free = hotkeys.is_locked() && voice.is_none() && programmatic.is_none();

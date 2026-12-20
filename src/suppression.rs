@@ -923,7 +923,12 @@ impl DictationHotkey {
         }
     }
 
-    #[cfg(test)]
+    /// Whether the dictation shortcut is down on the keyboard right now.
+    pub fn is_physically_held(&self) -> bool {
+        trigger_is_physically_down(self.binding)
+    }
+
+    /// Drops the press that just started a recording; nothing starts until every key is up.
     pub fn suppress_until_release(&mut self) {
         self.state = State::Dirty;
         self.stale_keys_neutral_since = None;

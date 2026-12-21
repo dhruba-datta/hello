@@ -5,17 +5,19 @@
     <link>https://hello.minutecampus.com/appcast.xml</link>
     <language>en</language>
     <item>
-      <title>Hello 1.3.4</title>
-      <pubDate>Sun, 20 Dec 2026 22:28:15 +0000</pubDate>
-      <sparkle:version>24</sparkle:version>
-      <sparkle:shortVersionString>1.3.4</sparkle:shortVersionString>
+      <title>Hello 1.3.5</title>
+      <pubDate>Mon, 21 Dec 2026 15:12:30 +0000</pubDate>
+      <sparkle:version>25</sparkle:version>
+      <sparkle:shortVersionString>1.3.5</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
-      <description><![CDATA[<h2>Hello 1.3.4</h2><ul><li>App icons in History: the All apps menu shows each app's icon and count, and the button shows the app you picked</li>
-<li>A voice command that works in one app shows that app's icon</li>
-<li>Safari's logo now shows wherever Hello lists apps</li></ul>]]></description>
-      <enclosure url="https://github.com/dhruba-datta/hello/releases/download/v1.3.4/Hello.dmg"
-        length="40622667" type="application/octet-stream"
-        sparkle:edSignature="mBTFkPriRpZSqlxmEQwH56rnrgCvZG5GicRhTChOVGcGZIEUPmQvrZ8a9W0YlJd7fBa+JjY5JlLy6zHpOtNvCA==" />
+      <description><![CDATA[<h2>Hello 1.3.5</h2><ul><li>Notetaker hears calls that mix Bangla and English: the language is checked every few seconds, so each part goes to the right model</li>
+<li>Meeting audio is cut at pauses, so sentences are no longer split</li>
+<li>New option: Start notes on their own for Google Meet, Zoom and Teams calls (other calls still ask)</li>
+<li>The other person in a call gets their name even when stray sounds were heard as extra voices</li>
+<li>Transcribe again also writes a new summary</li></ul>]]></description>
+      <enclosure url="https://github.com/dhruba-datta/hello/releases/download/v1.3.5/Hello.dmg"
+        length="40653292" type="application/octet-stream"
+        sparkle:edSignature="V3dBeAH4yhmIFKNhyKzXsjmDl5yZYm40yg3M3z7sALhlHV/ukEEAssXK+9JrLrhPQyL+mChzFuH2/yId86naDg==" />
     </item>
   </channel>
 </rss>

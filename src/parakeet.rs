@@ -597,6 +597,11 @@ fn run_processor_worker(
             let _ = output.send(OutputJob::Cancelled { job_id: job.job_id });
             continue;
         }
+        // Last, after polish: Bangla in English letters when the owner asked for it.
+        // History keeps the Bangla as spoken.
+        if crate::app_settings::banglish_enabled() && crate::banglish::has_bangla(&processed.text) {
+            processed.text = crate::banglish::convert(&processed.text);
+        }
         if let Some(observation) = &processed.observation
             && let Some(error) = &observation.fallback
         {

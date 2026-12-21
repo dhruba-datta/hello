@@ -12,6 +12,8 @@ mod apple_speech;
 mod application_catalog;
 mod audio;
 #[cfg(target_os = "macos")]
+mod banglish;
+#[cfg(target_os = "macos")]
 mod calendar;
 #[cfg(target_os = "macos")]
 mod command_grammar;

@@ -192,9 +192,18 @@ pub struct MultilingualSettings {
     /// Save bilingual dictations on this Mac to tune language routing.
     #[serde(default)]
     pub collect_samples: bool,
+    /// Paste Bangla dictation in English letters, as typed in chat ("ami valo achi").
+    #[serde(default)]
+    pub banglish: bool,
 }
 
 static LANGUAGE_SAMPLES: AtomicBool = AtomicBool::new(false);
+static BANGLISH: AtomicBool = AtomicBool::new(false);
+
+/// Whether Bangla dictation is pasted as Banglish.
+pub fn banglish_enabled() -> bool {
+    BANGLISH.load(Ordering::Relaxed)
+}
 
 pub fn language_samples_enabled() -> bool {
     LANGUAGE_SAMPLES.load(Ordering::Relaxed)
@@ -211,6 +220,7 @@ impl Default for MultilingualSettings {
                 recognition_hints: String::new(),
             },
             collect_samples: false,
+            banglish: false,
         }
     }
 }
@@ -1210,6 +1220,10 @@ impl AppSettings {
         );
         MEETING_CALENDAR.store(self.notetaker.use_calendar, Ordering::Relaxed);
         LANGUAGE_SAMPLES.store(self.multilingual.collect_samples, Ordering::Relaxed);
+        BANGLISH.store(
+            self.multilingual.enabled && self.multilingual.banglish,
+            Ordering::Relaxed,
+        );
         MEETING_VOICES.store(self.notetaker.recognize_voices, Ordering::Relaxed);
         MEETING_AUTO_START.store(self.notetaker.start_automatically, Ordering::Relaxed);
         if let Ok(mut name) = PROFILE_NAME.write() {

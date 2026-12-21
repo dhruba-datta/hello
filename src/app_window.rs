@@ -1550,6 +1550,12 @@ impl AppWindow {
                 PREVIEW_SCROLL.store(scroll, Ordering::Relaxed);
             }
             settings.polish.enabled = std::env::var_os("HELLO_PREVIEW_POLISH").is_some();
+            // `HELLO_PREVIEW_BANGLISH` turns on Bangla + English with Banglish for a picture.
+            if std::env::var_os("HELLO_PREVIEW_BANGLISH").is_some() {
+                settings.multilingual.enabled = true;
+                settings.multilingual.routing = LanguageRouting::Auto;
+                settings.multilingual.banglish = true;
+            }
             crate::polish::refresh_model_state();
             // Lets a preview show either theme without touching the real settings.
             match std::env::var("HELLO_PREVIEW_THEME").as_deref() {
@@ -8051,6 +8057,29 @@ impl AppWindow {
         let samples_on = multilingual.collect_samples;
         let samples_saved = crate::language_samples::count();
         let second_definition = crate::transcription_models::definition(multilingual.second.model);
+        let banglish = multilingual.banglish;
+        let script_control = segmented_control()
+            .child(
+                segmented_item(!banglish)
+                    .id("bangla-script-letters")
+                    .cursor_pointer()
+                    .child("\u{9ac}\u{9be}\u{982}\u{9b2}\u{9be}")
+                    .on_click(cx.listener(|this, _, _, cx| this.set_banglish(false, cx))),
+            )
+            .child(
+                segmented_item(banglish)
+                    .id("bangla-script-banglish")
+                    .cursor_pointer()
+                    .child("Banglish")
+                    .on_click(cx.listener(|this, _, _, cx| this.set_banglish(true, cx))),
+            );
+        let script_note = if multilingual.routing == LanguageRouting::Main {
+            "Bangla needs Auto-detect or Bangla above".to_string()
+        } else if banglish {
+            "Pasted in English letters: ami valo achi, tumi kemon acho?".to_string()
+        } else {
+            "Pasted in Bangla letters: \u{986}\u{9ae}\u{9bf} \u{9ad}\u{9be}\u{9b2}\u{9cb} \u{986}\u{99b}\u{9bf}".to_string()
+        };
         settings_panel()
             .child(
                 settings_row(
@@ -8072,6 +8101,7 @@ impl AppWindow {
                         "Auto-detect listens to each recording first",
                         routing_control,
                     ))
+                    .child(settings_row("Write Bangla as", script_note, script_control))
                     .child(settings_row(
                         "Bangla model",
                         format!(
@@ -8144,6 +8174,11 @@ impl AppWindow {
                     })
             })
             .into_any_element()
+    }
+
+    fn set_banglish(&mut self, banglish: bool, cx: &mut Context<Self>) {
+        self.update_settings(cx, |settings| settings.multilingual.banglish = banglish);
+        cx.notify();
     }
 
     fn set_menu_bar_icon(&mut self, visible: bool, cx: &mut Context<Self>) {
@@ -13930,7 +13965,7 @@ fn format_count(count: usize) -> String {
 
 /// Hello's release number, shown in the app and used for updates. Keep it equal to
 /// CFBundleShortVersionString in app/Info.plist and the version in Cargo.toml.
-pub(crate) const APP_VERSION: &str = "1.3.5";
+pub(crate) const APP_VERSION: &str = "1.3.6";
 
 /// Hello's logo for the top of the sidebar: the app icon's body without its shadow margin
 /// (`branding/make-icon.py` draws it). Decoded once and shared, so the window doesn't redo

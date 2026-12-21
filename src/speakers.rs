@@ -366,6 +366,101 @@ pub fn recognize(table: &mut SpeakerTable, voices: &[Voice]) {
     }
 }
 
+/// A voice with less than this share of the call's talking can be noise, laughter or
+/// echo split off from a real speaker.
+const SMALL_VOICE_SHARE: f32 = 0.15;
+/// Voices this small are always folded in, whoever the call window showed.
+const TINY_VOICE_SHARE: f32 = 0.03;
+const TINY_VOICE_MS: u64 = 20_000;
+
+/// Folds voices that are too small to be a person into the closest bigger voice, and
+/// renumbers the rest by talk time. `people` is how many other people the call window
+/// showed (0 when unknown): small voices beyond that count are folded too. A call with
+/// one other person once came back with four voices (80%, 10%, 5% and 2% of the talk),
+/// so the name from the call window was never given. Returns how many were folded.
+pub fn fold_small_voices(
+    table: &mut SpeakerTable,
+    entries: &mut [crate::meeting::TranscriptEntry],
+    people: usize,
+) -> usize {
+    let mut folded = 0;
+    loop {
+        let total: u64 = table.speakers.iter().map(|speaker| speaker.talk_ms).sum();
+        if table.speakers.len() < 2 || total == 0 {
+            break;
+        }
+        let share = |speaker: &MeetingSpeaker| speaker.talk_ms as f32 / total as f32;
+        // The smallest voice nobody named.
+        let Some(small) = table
+            .speakers
+            .iter()
+            .enumerate()
+            .filter(|(_, speaker)| speaker.name.is_none())
+            .min_by_key(|(_, speaker)| speaker.talk_ms)
+            .map(|(index, _)| index)
+        else {
+            break;
+        };
+        let speaker = &table.speakers[small];
+        let tiny = share(speaker) < TINY_VOICE_SHARE && speaker.talk_ms < TINY_VOICE_MS;
+        let too_many = people > 0 && table.speakers.len() > people;
+        if !(tiny || (too_many && share(speaker) < SMALL_VOICE_SHARE)) {
+            break;
+        }
+        let removed = table.speakers.remove(small);
+        let Some(into) = table.speakers.iter_mut().max_by(|left, right| {
+            cosine(&left.centroid, &removed.centroid)
+                .total_cmp(&cosine(&right.centroid, &removed.centroid))
+        }) else {
+            break;
+        };
+        // The centroid moves toward the folded voice by its share of the talking.
+        let weight = removed.talk_ms as f32 / (into.talk_ms + removed.talk_ms).max(1) as f32;
+        into.centroid = normalized(
+            into.centroid
+                .iter()
+                .zip(&removed.centroid)
+                .map(|(kept, gone)| kept * (1.0 - weight) + gone * weight)
+                .collect(),
+        );
+        into.talk_ms += removed.talk_ms;
+        let into_id = into.id;
+        for entry in entries.iter_mut() {
+            if entry.speaker == Some(removed.id) {
+                entry.speaker = Some(into_id);
+            }
+        }
+        folded += 1;
+    }
+    if folded > 0 {
+        // Number the voices left 1, 2, 3… by who talked most.
+        table
+            .speakers
+            .sort_by_key(|speaker| std::cmp::Reverse(speaker.talk_ms));
+        let renumber: Vec<(u32, u32)> = table
+            .speakers
+            .iter()
+            .enumerate()
+            .map(|(rank, speaker)| (speaker.id, rank as u32 + 1))
+            .collect();
+        for speaker in &mut table.speakers {
+            speaker.id = renumber
+                .iter()
+                .find(|(old, _)| *old == speaker.id)
+                .map_or(speaker.id, |(_, new)| *new);
+        }
+        for entry in entries.iter_mut() {
+            if let Some(old) = entry.speaker {
+                entry.speaker = renumber
+                    .iter()
+                    .find(|(known, _)| *known == old)
+                    .map(|(_, new)| *new);
+            }
+        }
+    }
+    folded
+}
+
 /// Names the one voice heard on the call when the call window showed exactly one
 /// other person. Returns whether a name was given.
 pub fn name_from_call(table: &mut SpeakerTable, participants: &[String]) -> bool {
@@ -859,5 +954,63 @@ mod tests {
         assert_ne!(labels[0], labels[1]);
         assert_ne!(labels[1], labels[2]);
         assert_ne!(labels[0], labels[2]);
+    }
+
+    fn voice(id: u32, talk_ms: u64, direction: usize) -> MeetingSpeaker {
+        let mut centroid = vec![0.0; 4];
+        centroid[direction] = 1.0;
+        MeetingSpeaker {
+            id,
+            talk_ms,
+            centroid,
+            ..MeetingSpeaker::default()
+        }
+    }
+
+    fn line(speaker: u32) -> crate::meeting::TranscriptEntry {
+        crate::meeting::TranscriptEntry {
+            speaker: Some(speaker),
+            source: crate::meeting::MeetingSource::System,
+            start_ms: 0,
+            end_ms: 1_000,
+            text: "words".into(),
+        }
+    }
+
+    #[test]
+    fn small_voices_fold_into_the_one_person_on_the_call() {
+        // The 2026-12-21 call: one other person, four voices.
+        let call = || SpeakerTable {
+            speakers: vec![
+                voice(1, 439_340, 0),
+                voice(2, 43_920, 1),
+                voice(3, 20_920, 2),
+                voice(4, 8_480, 3),
+            ],
+            error: None,
+        };
+        let mut table = call();
+        let mut lines = vec![line(1), line(2), line(3), line(4)];
+        assert_eq!(fold_small_voices(&mut table, &mut lines, 1), 3);
+        assert_eq!(table.speakers.len(), 1);
+        assert_eq!(table.speakers[0].id, 1);
+        assert_eq!(table.speakers[0].talk_ms, 512_660);
+        assert!(lines.iter().all(|line| line.speaker == Some(1)));
+        assert!(name_from_call(&mut table, &["Azmaeen Mahtab".into()]));
+
+        // Without the call window's count only the tiny voice (2%, 8 s) goes.
+        let mut table = call();
+        let mut lines = vec![line(4), line(3)];
+        assert_eq!(fold_small_voices(&mut table, &mut lines, 0), 1);
+        assert_eq!(table.speakers.len(), 3);
+        assert_eq!(lines[1].speaker, Some(3));
+
+        // A second person who talks a lot stays, even if the window showed one name.
+        let mut table = SpeakerTable {
+            speakers: vec![voice(1, 60_000, 0), voice(2, 40_000, 1)],
+            error: None,
+        };
+        assert_eq!(fold_small_voices(&mut table, &mut [], 1), 0);
+        assert_eq!(table.speakers.len(), 2);
     }
 }

@@ -1316,6 +1316,7 @@ pub struct AppWindow {
     meeting_options_open: bool,
     meeting_detect_toggle: ToggleSpring,
     meeting_calendar_toggle: ToggleSpring,
+    meeting_auto_toggle: ToggleSpring,
     language_samples_toggle: ToggleSpring,
     meeting_copied: bool,
     /// The notes row whose Copy was just pressed.
@@ -1769,6 +1770,7 @@ impl AppWindow {
         let meeting_speaker_input = Self::processing_input("Their name", "", cx);
         let detect_meetings = settings.notetaker.detect_meetings;
         let use_calendar = settings.notetaker.use_calendar;
+        let start_automatically = settings.notetaker.start_automatically;
         let collect_samples = settings.multilingual.collect_samples;
         let command_search = Self::command_search_input(cx);
         let mut window = Self {
@@ -2071,9 +2073,12 @@ impl AppWindow {
             meeting_notes_id: None,
             meeting_notes_unsaved: false,
             meeting_retention_open: false,
-            meeting_options_open: false,
+            // `HELLO_PREVIEW_MEETING_OPTIONS` opens the Notetaker options for a picture.
+            meeting_options_open: preview_mode
+                && std::env::var_os("HELLO_PREVIEW_MEETING_OPTIONS").is_some(),
             meeting_detect_toggle: ToggleSpring::new(detect_meetings),
             meeting_calendar_toggle: ToggleSpring::new(use_calendar),
+            meeting_auto_toggle: ToggleSpring::new(start_automatically),
             language_samples_toggle: ToggleSpring::new(collect_samples),
             meeting_copied: false,
             meeting_row_copied: None,
@@ -2263,6 +2268,8 @@ impl AppWindow {
             .set_enabled(self.settings.notetaker.detect_meetings);
         self.meeting_calendar_toggle
             .set_enabled(self.settings.notetaker.use_calendar);
+        self.meeting_auto_toggle
+            .set_enabled(self.settings.notetaker.start_automatically);
         self.language_samples_toggle
             .set_enabled(self.settings.multilingual.collect_samples);
     }
@@ -9354,6 +9361,14 @@ impl AppWindow {
         }
     }
 
+    fn set_meeting_auto_start(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.update_settings(cx, |settings| {
+            settings.notetaker.start_automatically = enabled
+        }) {
+            self.meeting_auto_toggle.set_enabled(enabled);
+        }
+    }
+
     fn set_meeting_calendar(&mut self, enabled: bool, cx: &mut Context<Self>) {
         if enabled && crate::calendar::access() == crate::calendar::CalendarAccess::NotAsked {
             crate::calendar::request_access(|_| {});
@@ -9528,10 +9543,16 @@ impl AppWindow {
     /// Writes the summary of a meeting that just finished, when the AI model is on and
     /// the meeting has something to summarize.
     fn auto_summarize(&mut self, id: String) {
+        self.summarize_finished(id, false);
+    }
+
+    /// Writes the summary of finished notes. `replace` writes it again over an old one,
+    /// after Transcribe again: a summary of the old transcript would keep its mistakes.
+    fn summarize_finished(&mut self, id: String, replace: bool) {
         if self.preview
             || self.meeting_summary_job.is_some()
             || !crate::polish::ready()
-            || self.meeting_summary_for(&id).is_some()
+            || (!replace && self.meeting_summary_for(&id).is_some())
         {
             return;
         }
@@ -9629,7 +9650,7 @@ impl AppWindow {
         self.meeting_transcription_job = None;
         self.reload_meetings();
         match result {
-            Ok(()) => self.auto_summarize(id.clone()),
+            Ok(()) => self.summarize_finished(id.clone(), true),
             Err(error) => {
                 tracing::warn!(%error, meeting = id, "could not transcribe a meeting again");
                 self.meeting_runtime_error = Some(error);
@@ -9980,6 +10001,7 @@ impl AppWindow {
 
         let detect_position = self.meeting_detect_toggle.render_position(window);
         let calendar_position = self.meeting_calendar_toggle.render_position(window);
+        let auto_position = self.meeting_auto_toggle.render_position(window);
         let calendar_denied = self.settings.notetaker.use_calendar
             && crate::calendar::access() == crate::calendar::CalendarAccess::Denied;
         let speaker_control = if crate::speakers::is_installed() {
@@ -10094,6 +10116,30 @@ impl AppWindow {
                     .on_click(cx.listener(|this, _, _, cx| {
                         let enabled = !this.settings.notetaker.detect_meetings;
                         this.set_meeting_detection(enabled, cx);
+                    })),
+            )
+            .child(
+                div()
+                    .id("meeting-auto-setting")
+                    .w(px(options_width))
+                    .px_4()
+                    .py(px(10.0))
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .border_b_1()
+                    .border_color(tone(LINE))
+                    .when(!self.settings.notetaker.detect_meetings, |row| {
+                        row.opacity(0.45)
+                    })
+                    .child(option_row(
+                        "Start notes on their own",
+                        "Meet, Zoom and Teams calls start without asking. Others still ask.",
+                    ))
+                    .child(toggle(auto_position))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let enabled = !this.settings.notetaker.start_automatically;
+                        this.set_meeting_auto_start(enabled, cx);
                     })),
             )
             .child(
@@ -13884,7 +13930,7 @@ fn format_count(count: usize) -> String {
 
 /// Hello's release number, shown in the app and used for updates. Keep it equal to
 /// CFBundleShortVersionString in app/Info.plist and the version in Cargo.toml.
-pub(crate) const APP_VERSION: &str = "1.3.4";
+pub(crate) const APP_VERSION: &str = "1.3.5";
 
 /// Hello's logo for the top of the sidebar: the app icon's body without its shadow margin
 /// (`branding/make-icon.py` draws it). Decoded once and shared, so the window doesn't redo

@@ -18,7 +18,10 @@ use crate::events::now_ms;
 use crate::transcription::Transcriber;
 
 const SAMPLE_RATE: u32 = 16_000;
-const TRANSCRIPTION_CHUNK: usize = SAMPLE_RATE as usize * 30;
+/// Meeting audio is transcribed in chunks of 20 to 30 seconds, each ending at its quietest
+/// moment, so a sentence is rarely cut in two (a cut word comes out garbled).
+const CHUNK_MIN_SAMPLES: usize = SAMPLE_RATE as usize * 20;
+const CHUNK_MAX_SAMPLES: usize = SAMPLE_RATE as usize * 30;
 const TRANSCRIPT_TURN_GAP_MS: u64 = 3_000;
 
 #[path = "meeting_live.rs"]
@@ -1028,6 +1031,20 @@ fn transcribe(
         &mut transcript,
     );
     let details = crate::meeting_context::MeetingDetails::read(directory);
+    if let Some(table) = &mut speakers {
+        let people = details
+            .as_ref()
+            .map_or(0, |details| details.participants.len());
+        let folded = crate::speakers::fold_small_voices(table, &mut transcript, people);
+        if folded > 0 {
+            tracing::info!(
+                folded,
+                people,
+                voices = table.speakers.len(),
+                "folded small voices into the speakers they belong to"
+            );
+        }
+    }
     if let Some(table) = &mut speakers
         && let Some(details) = &details
         && crate::speakers::name_from_call(table, &details.participants)
@@ -1167,6 +1184,41 @@ impl SecondLanguageTrack {
                 None
             }
         }
+    }
+
+    /// Which stretches of a chunk are in the second language, found piece by piece (1.5 to
+    /// 3 seconds, cut at pauses) the way dictation's Auto-detect does. A call that mixes
+    /// Bangla and English in one sentence needs this: a whole chunk sent to one model left
+    /// the other language as nonsense. None without a detector or with "always second".
+    fn spans(&mut self, chunk: &[f32]) -> Option<Vec<crate::parakeet::LanguageSpan>> {
+        if self.always {
+            return None;
+        }
+        let detector = self.detector.as_mut()?;
+        let pieces = crate::parakeet::language_pieces(chunk);
+        let guesses: Vec<Option<bool>> = pieces
+            .iter()
+            .map(|(start, end)| {
+                let piece = &chunk[*start..*end];
+                if end - start < crate::parakeet::PIECE_DETECTABLE_SAMPLES
+                    || !has_speech_energy(piece)
+                {
+                    return None;
+                }
+                match detector.detect(piece) {
+                    Ok(language) => language
+                        .map(|language| crate::parakeet::belongs_to(&language, &self.language)),
+                    Err(error) => {
+                        tracing::warn!(%error, "meeting language detection failed");
+                        None
+                    }
+                }
+            })
+            .collect();
+        Some(merge_short_spans(
+            crate::parakeet::language_spans(&pieces, &guesses, false),
+            SHORTEST_SPAN_SAMPLES,
+        ))
     }
 
     /// Whether this chunk should go to the second-language model.
@@ -1449,61 +1501,178 @@ fn transcribe_track(
 ) -> Result<()> {
     let samples = resample_for_parakeet(source_samples, source_rate);
     let source_offset_ms = source_offset_us / 1_000;
-    for (chunk_index, chunk) in samples.chunks(TRANSCRIPTION_CHUNK).enumerate() {
-        if chunk.is_empty() {
-            continue;
-        }
-        let chunk_start_ms = chunk_index as u64 * 30_000 + source_offset_ms;
-        let chunk_duration_ms = chunk.len() as u64 * 1_000 / u64::from(SAMPLE_RATE);
-        let chunk = &*level_chunk(chunk);
-        let use_second = second.as_mut().is_some_and(|second| second.claims(chunk));
-        let mut result = match second {
-            Some(second) if use_second => second.model.transcribe_segments(chunk.to_vec())?,
-            _ => model.transcribe_segments(chunk.to_vec())?,
-        };
-        // A chunk with speech that one model heard nothing in gets the other model: the
-        // detector can be wrong, and the English model returns nothing for Bangla speech.
-        if heard_nothing(&result) && has_speech_energy(chunk) {
-            let retry = match second {
-                Some(second) if !use_second => {
-                    Some(second.model.transcribe_segments(chunk.to_vec())?)
-                }
-                Some(_) => Some(model.transcribe_segments(chunk.to_vec())?),
-                None => None,
-            };
-            if let Some(retry) = retry.filter(|retry| !heard_nothing(retry)) {
-                tracing::info!(
-                    chunk_index,
-                    ?source,
-                    "meeting chunk heard by the other language model"
-                );
-                result = retry;
+    let to_ms = |samples: usize| samples as u64 * 1_000 / u64::from(SAMPLE_RATE);
+    for (chunk_index, (chunk_start, chunk_end)) in meeting_chunks(&samples).into_iter().enumerate()
+    {
+        let chunk = &*level_chunk(&samples[chunk_start..chunk_end]);
+        let chunk_start_ms = to_ms(chunk_start) + source_offset_ms;
+        // Each stretch in one language goes to that language's model.
+        let spans = match second.as_mut().and_then(|second| second.spans(chunk)) {
+            Some(spans) if spans.len() > 1 => spans,
+            Some(spans) => vec![crate::parakeet::LanguageSpan {
+                start: 0,
+                end: chunk.len(),
+                second: spans.first().is_some_and(|span| span.second),
+            }],
+            None => {
+                let use_second = second.as_mut().is_some_and(|second| second.claims(chunk));
+                vec![crate::parakeet::LanguageSpan {
+                    start: 0,
+                    end: chunk.len(),
+                    second: use_second,
+                }]
             }
+        };
+        if spans.len() > 1 {
+            tracing::info!(
+                chunk_index,
+                ?source,
+                spans = spans.len(),
+                "meeting chunk switches language"
+            );
         }
-        if !result.segments.is_empty() {
-            transcript.extend(result.segments.into_iter().filter_map(|segment| {
-                let text = segment.text.trim().to_string();
-                let start_ms = (segment.start_ms.max(0) as u64).min(chunk_duration_ms);
-                let end_ms = (segment.end_ms.max(0) as u64).min(chunk_duration_ms);
-                (!text.is_empty() && end_ms > start_ms).then(|| TranscriptEntry {
+        for span in spans {
+            let piece = &chunk[span.start..span.end];
+            if too_short_for_a_word(piece) {
+                continue;
+            }
+            let result = transcribe_piece(model, second, piece, span.second, chunk_index, source)?;
+            let piece_start_ms = chunk_start_ms + to_ms(span.start);
+            let piece_ms = to_ms(piece.len());
+            if !result.segments.is_empty() {
+                transcript.extend(result.segments.into_iter().filter_map(|segment| {
+                    let text = segment.text.trim().to_string();
+                    let start_ms = (segment.start_ms.max(0) as u64).min(piece_ms);
+                    let end_ms = (segment.end_ms.max(0) as u64).min(piece_ms);
+                    (!text.is_empty() && end_ms > start_ms).then(|| TranscriptEntry {
+                        speaker: None,
+                        source,
+                        start_ms: piece_start_ms + start_ms,
+                        end_ms: piece_start_ms + end_ms,
+                        text,
+                    })
+                }));
+            } else if !result.text.trim().is_empty() {
+                transcript.push(TranscriptEntry {
                     speaker: None,
                     source,
-                    start_ms: chunk_start_ms + start_ms,
-                    end_ms: chunk_start_ms + end_ms,
-                    text,
-                })
-            }));
-        } else if !result.text.trim().is_empty() {
-            transcript.push(TranscriptEntry {
-                speaker: None,
-                source,
-                start_ms: chunk_start_ms,
-                end_ms: chunk_start_ms + chunk.len() as u64 * 1_000 / u64::from(SAMPLE_RATE),
-                text: result.text.trim().to_string(),
-            });
+                    start_ms: piece_start_ms,
+                    end_ms: piece_start_ms + piece_ms,
+                    text: result.text.trim().to_string(),
+                });
+            }
         }
     }
     Ok(())
+}
+
+/// Language stretches shorter than this join a neighbour. Whisper works on 30-second
+/// windows, so a one-second stretch costs as much as a long one, and a word or two of the
+/// other language reads fine from the neighbour's model.
+const SHORTEST_SPAN_SAMPLES: usize = SAMPLE_RATE as usize * 3;
+
+/// Joins each stretch shorter than `shortest` into its longer neighbour, shortest first,
+/// then joins neighbours left in the same language.
+fn merge_short_spans(
+    mut spans: Vec<crate::parakeet::LanguageSpan>,
+    shortest: usize,
+) -> Vec<crate::parakeet::LanguageSpan> {
+    let length = |span: &crate::parakeet::LanguageSpan| span.end - span.start;
+    while spans.len() > 1 {
+        let Some(index) = (0..spans.len())
+            .filter(|index| length(&spans[*index]) < shortest)
+            .min_by_key(|index| length(&spans[*index]))
+        else {
+            break;
+        };
+        let into_previous = match (index.checked_sub(1), spans.get(index + 1)) {
+            (Some(previous), Some(next)) => length(&spans[previous]) >= length(next),
+            (Some(_), None) => true,
+            _ => false,
+        };
+        let span = spans.remove(index);
+        if into_previous {
+            spans[index - 1].end = span.end;
+        } else {
+            spans[index].start = span.start;
+        }
+        let mut joined: Vec<crate::parakeet::LanguageSpan> = Vec::with_capacity(spans.len());
+        for span in spans {
+            match joined.last_mut() {
+                Some(last) if last.second == span.second => last.end = span.end,
+                _ => joined.push(span),
+            }
+        }
+        spans = joined;
+    }
+    spans
+}
+
+/// A stretch too short to hold a word (under a quarter second).
+fn too_short_for_a_word(piece: &[f32]) -> bool {
+    piece.len() < SAMPLE_RATE as usize / 4
+}
+
+/// Transcribes one stretch with the chosen model. A stretch with speech that the model
+/// heard nothing in gets the other model: the detector can be wrong, and the English
+/// model returns nothing for Bangla speech.
+fn transcribe_piece(
+    model: &mut Transcriber,
+    second: &mut Option<SecondLanguageTrack>,
+    piece: &[f32],
+    use_second: bool,
+    chunk_index: usize,
+    source: MeetingSource,
+) -> Result<crate::transcription::Transcript> {
+    let result = match second {
+        Some(second) if use_second => second.model.transcribe_segments(piece.to_vec())?,
+        _ => model.transcribe_segments(piece.to_vec())?,
+    };
+    if heard_nothing(&result) && has_speech_energy(piece) {
+        let retry = match second {
+            Some(second) if !use_second => Some(second.model.transcribe_segments(piece.to_vec())?),
+            Some(_) => Some(model.transcribe_segments(piece.to_vec())?),
+            None => None,
+        };
+        if let Some(retry) = retry.filter(|retry| !heard_nothing(retry)) {
+            tracing::info!(
+                chunk_index,
+                ?source,
+                "meeting chunk heard by the other language model"
+            );
+            return Ok(retry);
+        }
+    }
+    Ok(result)
+}
+
+/// Splits a track into chunks of 20 to 30 seconds, each ending at the quietest half
+/// second in its last ten seconds.
+fn meeting_chunks(samples: &[f32]) -> Vec<(usize, usize)> {
+    const WINDOW: usize = SAMPLE_RATE as usize / 2;
+    const STEP: usize = SAMPLE_RATE as usize / 20;
+    let mut chunks = Vec::new();
+    let mut start = 0;
+    while samples.len() - start > CHUNK_MAX_SAMPLES {
+        let first = start + CHUNK_MIN_SAMPLES;
+        let last = start + CHUNK_MAX_SAMPLES - WINDOW;
+        let quietest = (first..=last).step_by(STEP).min_by(|left, right| {
+            let energy = |at: usize| {
+                samples[at..at + WINDOW]
+                    .iter()
+                    .map(|sample| sample * sample)
+                    .sum::<f32>()
+            };
+            energy(*left).total_cmp(&energy(*right))
+        });
+        let cut = quietest.map_or(start + CHUNK_MAX_SAMPLES, |at| at + WINDOW / 2);
+        chunks.push((start, cut));
+        start = cut;
+    }
+    if start < samples.len() {
+        chunks.push((start, samples.len()));
+    }
+    chunks
 }
 
 pub fn list() -> Result<Vec<MeetingManifest>> {

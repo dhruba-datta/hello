@@ -113,6 +113,10 @@ pub struct NotetakerSettings {
     pub use_calendar: bool,
     /// Name speakers whose voices were labelled in earlier meetings.
     pub recognize_voices: bool,
+    /// Start notes without asking for work calls (Google Meet, Zoom, Teams, Slack
+    /// huddles). Personal calls (WhatsApp, FaceTime, Discord) still ask.
+    #[serde(default)]
+    pub start_automatically: bool,
 }
 
 impl Default for NotetakerSettings {
@@ -122,12 +126,18 @@ impl Default for NotetakerSettings {
             audio_retention: MeetingAudioRetention::Week,
             use_calendar: false,
             recognize_voices: true,
+            start_automatically: false,
         }
     }
 }
 
 static MEETING_CALENDAR: AtomicBool = AtomicBool::new(false);
 static MEETING_VOICES: AtomicBool = AtomicBool::new(true);
+static MEETING_AUTO_START: AtomicBool = AtomicBool::new(false);
+
+pub fn meeting_auto_start_enabled() -> bool {
+    MEETING_AUTO_START.load(Ordering::Relaxed)
+}
 static PROFILE_NAME: RwLock<String> = RwLock::new(String::new());
 
 pub fn meeting_calendar_enabled() -> bool {
@@ -1201,6 +1211,7 @@ impl AppSettings {
         MEETING_CALENDAR.store(self.notetaker.use_calendar, Ordering::Relaxed);
         LANGUAGE_SAMPLES.store(self.multilingual.collect_samples, Ordering::Relaxed);
         MEETING_VOICES.store(self.notetaker.recognize_voices, Ordering::Relaxed);
+        MEETING_AUTO_START.store(self.notetaker.start_automatically, Ordering::Relaxed);
         if let Ok(mut name) = PROFILE_NAME.write() {
             name.clone_from(&self.profile_name);
         }

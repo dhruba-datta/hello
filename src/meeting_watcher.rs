@@ -1018,6 +1018,21 @@ async fn drive_ui(
         }
         while let Ok(event) = events.try_recv() {
             let result = cx.update(|cx| match event {
+                ControllerEvent::Offer(candidate)
+                    if crate::app_settings::meeting_auto_start_enabled()
+                        && candidate.source.is_work_call() =>
+                {
+                    // "Start notes on its own": no question, the meeting card shows at once.
+                    close_window(offer_window.take(), cx);
+                    tracing::info!(source = ?candidate.source, "starting meeting notes on their own");
+                    if ui
+                        .commands
+                        .try_send(ControllerCommand::Record(candidate))
+                        .is_err()
+                    {
+                        tracing::warn!("could not start meeting notes on their own");
+                    }
+                }
                 ControllerEvent::Offer(candidate) => {
                     close_window(offer_window.take(), cx);
                     let commands = ui.commands.clone();

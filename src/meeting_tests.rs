@@ -686,3 +686,121 @@ fn retranscribes_a_recorded_meeting() {
         fs::read_to_string(directory.join("transcript.md")).unwrap()
     );
 }
+
+#[test]
+fn meeting_chunks_end_at_a_pause_between_20_and_30_seconds() {
+    let second = SAMPLE_RATE as usize;
+    let mut samples = vec![0.2_f32; second * 24];
+    samples.extend(vec![0.0; second]);
+    samples.extend(vec![0.2; second * 20]);
+    let chunks = meeting_chunks(&samples);
+    assert_eq!(chunks.len(), 2);
+    let cut = chunks[0].1;
+    assert!((24 * second..25 * second).contains(&cut), "cut at {cut}");
+    assert_eq!(chunks[1], (cut, samples.len()));
+    // Short tracks are one chunk; tracks without a pause still stop at 30 seconds.
+    assert_eq!(meeting_chunks(&vec![0.1; second * 12]), [(0, second * 12)]);
+    let steady = meeting_chunks(&vec![0.1; second * 70]);
+    assert!(steady.iter().all(|(start, end)| end - start <= 30 * second));
+    assert_eq!(steady.last().unwrap().1, second * 70);
+}
+
+/// Prints how the first minutes of a recorded meeting transcribe now, without changing
+/// the meeting. `HELLO_MEETING_DIR` is its folder, `HELLO_MEETING_SECONDS` how much.
+#[test]
+#[ignore = "needs installed models and HELLO_MEETING_DIR with a recorded meeting"]
+fn prints_part_of_a_recorded_meeting() {
+    let directory = PathBuf::from(std::env::var("HELLO_MEETING_DIR").unwrap());
+    crate::app_settings::AppSettings::load()
+        .unwrap()
+        .apply_runtime();
+    let seconds: usize = std::env::var("HELLO_MEETING_SECONDS")
+        .ok()
+        .and_then(|seconds| seconds.parse().ok())
+        .unwrap_or(120);
+    let (_, selection) = crate::app_settings::transcription_selection();
+    let mut model = Transcriber::load_selection(&selection).unwrap();
+    let mut second = SecondLanguageTrack::load();
+    for (file, source) in [
+        ("system.wav", MeetingSource::System),
+        ("microphone.wav", MeetingSource::Microphone),
+    ] {
+        let (samples, rate) = read_track(&directory.join(file)).unwrap();
+        let samples = &samples[..samples.len().min(seconds * rate as usize)];
+        let mut transcript = Vec::new();
+        let started = Instant::now();
+        transcribe_track(
+            &mut model,
+            &mut second,
+            samples,
+            rate,
+            source,
+            0,
+            &mut transcript,
+        )
+        .unwrap();
+        eprintln!("== {file}: {} ms", started.elapsed().as_millis());
+        for entry in transcript {
+            eprintln!("{:>5} {}", entry.start_ms / 1_000, entry.text);
+        }
+    }
+}
+
+#[test]
+fn short_language_stretches_join_their_longer_neighbour() {
+    use crate::parakeet::LanguageSpan;
+    let span = |start: usize, end: usize, second: bool| LanguageSpan { start, end, second };
+    // 10 s Bangla, 1 s English, 6 s Bangla, 8 s English: the second joins the Bangla
+    // around it, then the two Bangla stretches become one.
+    let spans = vec![
+        span(0, 10, true),
+        span(10, 11, false),
+        span(11, 17, true),
+        span(17, 25, false),
+    ];
+    assert_eq!(
+        merge_short_spans(spans, 3),
+        [span(0, 17, true), span(17, 25, false)]
+    );
+    // A short first stretch joins the one after it; one stretch stays as it is.
+    assert_eq!(
+        merge_short_spans(vec![span(0, 2, false), span(2, 12, true)], 3),
+        [span(0, 12, true)]
+    );
+    assert_eq!(
+        merge_short_spans(vec![span(0, 2, true)], 3),
+        [span(0, 2, true)]
+    );
+}
+
+#[test]
+fn only_work_calls_start_notes_without_asking() {
+    use crate::meeting_detection::MeetingSource as Call;
+    for call in [
+        Call::GoogleMeet,
+        Call::Zoom,
+        Call::Teams,
+        Call::SlackHuddle,
+        Call::Webex,
+    ] {
+        assert!(call.is_work_call(), "{call:?}");
+    }
+    for call in [
+        Call::WhatsApp,
+        Call::FaceTime,
+        Call::Discord,
+        Call::Telegram,
+        Call::Signal,
+        Call::Skype,
+        Call::BrowserCall,
+        Call::Manual,
+    ] {
+        assert!(!call.is_work_call(), "{call:?}");
+    }
+    // Saved settings from before keep asking.
+    let old: crate::app_settings::NotetakerSettings = serde_json::from_str(
+        r#"{"detect_meetings":true,"audio_retention":"week","use_calendar":true,"recognize_voices":true}"#,
+    )
+    .unwrap();
+    assert!(!old.start_automatically);
+}

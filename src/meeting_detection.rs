@@ -49,6 +49,17 @@ pub enum MeetingSource {
 }
 
 impl MeetingSource {
+    /// Work meeting apps, where notes may start without asking. Calls on WhatsApp,
+    /// FaceTime and Discord are often personal, so those always ask.
+    pub fn is_work_call(self) -> bool {
+        matches!(
+            self,
+            Self::GoogleMeet | Self::Zoom | Self::Teams | Self::SlackHuddle | Self::Webex
+        )
+    }
+}
+
+impl MeetingSource {
     pub fn label(self) -> &'static str {
         match self {
             Self::Manual => "Meeting",

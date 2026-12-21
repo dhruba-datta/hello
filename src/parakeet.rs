@@ -1233,7 +1233,7 @@ const FRAME_SAMPLES: usize = 320;
 const PIECE_MIN_SAMPLES: usize = 16_000 * 3 / 2;
 const PIECE_MAX_SAMPLES: usize = 16_000 * 3;
 /// Too little speech to name its language; it borrows a neighbour's.
-const PIECE_DETECTABLE_SAMPLES: usize = 16_000 * 7 / 10;
+pub(crate) const PIECE_DETECTABLE_SAMPLES: usize = 16_000 * 7 / 10;
 
 /// Splits a recording at its quietest moments into pieces of 1.5 to 3 seconds.
 pub(crate) fn language_pieces(samples: &[f32]) -> Vec<(usize, usize)> {

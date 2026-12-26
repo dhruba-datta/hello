@@ -504,6 +504,15 @@ impl History {
             .collect()
     }
 
+    /// Every kept entry newer than `after_ms`, newest first.
+    pub fn newer_than(&self, after_ms: u64) -> Vec<HistoryEntry> {
+        self.locked()
+            .retained(now_ms())
+            .filter(|entry| entry.timestamp_ms > after_ms)
+            .cloned()
+            .collect()
+    }
+
     pub fn applications(&self) -> Vec<(String, usize)> {
         self.locked().applications(now_ms())
     }

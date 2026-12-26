@@ -1,9 +1,13 @@
 //! The AI parts of typing help, with the AI polish model on this Mac: a grammar check of
-//! the sentence before the cursor, and finishing the sentence being typed (⌥Tab).
+//! the sentence before the cursor, and finishing the sentence being typed.
 //!
 //! Measured on an M4 with Qwen3 4B: the grammar prompt found all 35 test mistakes and changed
-//! none of 23 correct sentences (case and punctuation aside), median 0.28 s. Finishing kept
-//! the typed words in 20 of 20 sentences from History, median 0.68 s.
+//! none of 23 correct sentences (case and punctuation aside), median 0.28 s.
+//!
+//! Finishing isn't a question to the model: it simply writes on from the owner's text, after
+//! some of their own sentences, and the words show as they come. On 70 sentences from History
+//! the first word was right 23 times (17 without their own sentences) and came after 45 ms;
+//! asking for the whole sentence took 570 ms.
 
 use std::time::Duration;
 
@@ -23,21 +27,27 @@ const GRAMMAR_EXAMPLES: [(&str, &str); 3] = [
     ),
 ];
 
-const FINISH_SYSTEM: &str = "You help someone finish the sentence they are typing. You get the text they wrote before it and the unfinished sentence. Return the whole sentence finished: start with exactly the words they already typed, then add the rest (usually 6 to 16 more words). Match their language, tone and style. Don't add names, numbers, dates or facts they haven't written; keep it general. Return only the sentence.";
-
-const NEXT_SYSTEM: &str = "You help someone write a message. You get what they wrote so far. Return only the one sentence they would most likely write next (5 to 16 words), as them, not as a reply to them. Don't repeat or reword what they already wrote. Match their language, tone and style. Don't add names, numbers, dates or facts they haven't written; keep it general.";
-
 /// The fewest and most words a checked sentence has.
 const MIN_WORDS: usize = 3;
 const MAX_WORDS: usize = 40;
 /// Longest sentence checked, in characters: a fix deletes back one key press a character.
 pub const MAX_SENTENCE_CHARS: usize = 240;
-/// How much earlier text goes with a sentence to finish.
-const FINISH_CONTEXT_CHARS: usize = 600;
 const MAX_FINISH_WORDS: usize = 24;
-/// Words typed before Hello offers to finish a sentence by itself: with fewer, the rest is a
-/// guess.
-const MIN_WORDS_TO_OFFER: usize = 2;
+/// Enough for that many words.
+const FINISH_TOKENS: usize = 34;
+/// How much of the owner's own writing shows the model how they write.
+const OWN_WRITING_CHARS: usize = 1_500;
+/// Text before the caret is cut at a sentence once it is longer than this.
+const CONTEXT_CHARS: usize = 1_300;
+/// With fewer sentences of their own, these stand in.
+const FEW_SENTENCES: usize = 5;
+const PLAIN_SENTENCES: &str = "Hi, how are you? Hope you had a good weekend.
+Can you please send me the latest version when you get a chance?
+Thanks, that works for me. I'll check it today and let you know.
+I think we should keep it simple for now and improve it later.
+";
+/// Words typed before Hello offers to finish a sentence by itself.
+const MIN_WORDS_TO_OFFER: usize = 1;
 
 /// The sentence right before the caret, and the spaces after it.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -213,69 +223,132 @@ pub fn check(sentence: &str) -> Result<Option<String>, QuickError> {
 pub fn split_for_finish(text: &str) -> (String, String) {
     let start = sentence_start(text);
     let current = text[start..].trim_start().to_string();
-    let earlier = text[..start].trim_end();
-    let count = earlier.chars().count();
-    let earlier: String = earlier
-        .chars()
-        .skip(count.saturating_sub(FINISH_CONTEXT_CHARS))
-        .collect();
+    let earlier = text[..start].trim_end().to_string();
     (earlier, current)
 }
 
-/// `text` without `prefix` at its start, comparing letters without case.
-fn strip_prefix_ignoring_case<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
-    let mut rest = text.char_indices();
-    for wanted in prefix.chars() {
-        let (_, found) = rest.next()?;
-        let same = found == wanted || found.to_lowercase().eq(wanted.to_lowercase());
-        if !same {
-            return None;
+/// The owner's own sentences for the model to write like, oldest first, from their dictations
+/// (newest first). Only everyday ones, in words they use all the time (`common`) and without
+/// names or numbers: with any sentence, the model repeated what was last dictated, word for
+/// word, in other texts.
+pub fn own_writing<'a>(
+    dictations: impl Iterator<Item = &'a str>,
+    common: &dyn Fn(&str) -> bool,
+) -> String {
+    let mut seen = std::collections::HashSet::new();
+    let mut chosen: Vec<&str> = Vec::new();
+    let mut length = 0;
+    'all: for text in dictations {
+        for sentence in sentences(text).into_iter().rev() {
+            let words: Vec<&str> = sentence.split_whitespace().collect();
+            if !(4..=30).contains(&words.len())
+                || sentence.contains(|character: char| character.is_numeric())
+                || !looks_like_english_prose(sentence, &words)
+                || words.iter().skip(1).any(|word| is_name(word))
+                || !plain_words(sentence).iter().all(|word| common(word))
+                || !seen.insert(plain_words(sentence))
+            {
+                continue;
+            }
+            length += sentence.len() + 1;
+            if length > OWN_WRITING_CHARS {
+                break 'all;
+            }
+            chosen.push(sentence);
         }
     }
-    Some(rest.next().map_or("", |(index, _)| &text[index..]))
+    let own: String = chosen
+        .iter()
+        .rev()
+        .flat_map(|sentence| [*sentence, "\n"])
+        .collect();
+    if chosen.len() < FEW_SENTENCES {
+        format!("{PLAIN_SENTENCES}{own}")
+    } else {
+        own
+    }
 }
 
-/// The characters to type after the caret, from the model's finished sentence. `None` when
-/// the answer doesn't start with what was typed or adds nothing.
-pub fn continuation(text_before_caret: &str, current: &str, reply: &str) -> Option<String> {
-    let reply = first_line(reply);
-    let typed = current.trim_end();
-    let rest = strip_prefix_ignoring_case(reply, typed)?;
-    let mut rest = if current.len() > typed.len() {
-        rest.trim_start()
-    } else {
-        rest
-    };
-    // Only the rest of this sentence.
-    if let Some(end) = rest
-        .char_indices()
-        .find(|(index, character)| {
+/// A capital inside a sentence, "I" and "I'm" aside.
+fn is_name(word: &str) -> bool {
+    let word = word.trim_start_matches(|character: char| !character.is_alphanumeric());
+    word.starts_with(char::is_uppercase)
+        && !word
+            .strip_prefix('I')
+            .is_some_and(|rest| !rest.starts_with(char::is_alphanumeric))
+}
+
+fn sentences(text: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    for line in text.lines() {
+        let mut rest = line;
+        while let Some(end) = sentence_end(rest) {
+            found.push(rest[..end].trim());
+            rest = &rest[end..];
+        }
+        found.push(rest.trim());
+    }
+    found.retain(|sentence| !sentence.is_empty());
+    found
+}
+
+/// Where the first sentence of `text` ends: after its mark, when a space follows.
+fn sentence_end(text: &str) -> Option<usize> {
+    text.char_indices()
+        .map(|(index, character)| (index + character.len_utf8(), character))
+        .find(|(end, character)| {
             matches!(character, '.' | '!' | '?' | '\u{0964}')
-                && rest[index + character.len_utf8()..].starts_with(' ')
+                && text[*end..].starts_with(char::is_whitespace)
         })
-        .map(|(index, character)| index + character.len_utf8())
-    {
+        .map(|(end, _)| end)
+}
+
+/// The end of the text before the caret that goes to the model. Cut at a sentence, so it
+/// keeps the same start while a sentence is typed and the model only reads what is new.
+fn recent_text(text: &str) -> &str {
+    let mut rest = text;
+    while rest.chars().count() > CONTEXT_CHARS {
+        match sentence_end(rest) {
+            Some(end) if end < rest.trim_end().len() => rest = &rest[end..],
+            _ => break,
+        }
+    }
+    rest.trim_start()
+}
+
+/// `text` split before its last word, which may be half typed: the model writes that word
+/// again, held to the typed letters, so "rep" becomes "report" and not "rep lying". After a
+/// space only the space is held.
+fn split_last_word(text: &str) -> (&str, &str) {
+    let body = text.trim_end();
+    if body.len() < text.len() {
+        return (body, " ");
+    }
+    let start = body
+        .char_indices()
+        .rev()
+        .find(|(_, character)| character.is_whitespace())
+        .map_or(0, |(index, _)| index);
+    body.split_at(start)
+}
+
+/// The part of the model's text to offer. While it is still writing (`done` is false), only
+/// whole words. Ends with the sentence.
+fn offered(written: &str, held: &str, done: bool) -> Option<String> {
+    let mut rest = written.strip_prefix(held)?;
+    rest = rest.split('\n').next().unwrap_or("");
+    let ends = sentence_end(rest);
+    if let Some(end) = ends {
         rest = &rest[..end];
+    } else if !done {
+        rest = &rest[..rest.rfind(' ')?];
     }
-    if rest.trim().is_empty() || !rest.chars().any(char::is_alphanumeric) {
-        return None;
-    }
-    let mut words: Vec<&str> = rest.split_inclusive(' ').collect();
-    words.truncate(MAX_FINISH_WORDS);
-    let mut insertion: String = words.concat().trim_end().to_string();
-    if rest.starts_with(' ') && text_before_caret.ends_with(char::is_whitespace) {
-        insertion = insertion.trim_start().to_string();
-    }
-    let needs_space = !insertion.starts_with(char::is_whitespace)
-        && typed.is_empty()
-        && text_before_caret
-            .chars()
-            .next_back()
-            .is_some_and(|character| !character.is_whitespace());
-    if needs_space {
-        insertion.insert(0, ' ');
-    }
-    Some(insertion)
+    let words: Vec<&str> = rest.split_inclusive(' ').collect();
+    let kept: String = words[..words.len().min(MAX_FINISH_WORDS)].concat();
+    let kept = kept.trim_end();
+    kept.chars()
+        .any(char::is_alphanumeric)
+        .then(|| kept.to_string())
 }
 
 /// Whether to offer the rest of the sentence without being asked: an unfinished English
@@ -302,37 +375,48 @@ fn repeats(earlier: &str, next: &str) -> bool {
         .any(|words| words == next)
 }
 
-/// Asks the model to finish the sentence before the caret. With `wait_for_load` (the owner
-/// asked for it) it waits for the model to load.
-pub fn finish(text_before_caret: &str, wait_for_load: bool) -> Result<Option<String>, QuickError> {
-    let (earlier, current) = split_for_finish(text_before_caret);
-    if earlier.trim().is_empty() && current.trim().is_empty() {
+/// Writes on from the text before the caret to the end of the sentence. `on_part` gets the
+/// words so far while they come, and returns false when they are no longer wanted. With
+/// `wait_for_load` (the owner asked for it) it waits for the model to load.
+pub fn finish(
+    own_writing: &str,
+    text_before_caret: &str,
+    wait_for_load: bool,
+    on_part: &mut dyn FnMut(&str) -> bool,
+) -> Result<Option<String>, QuickError> {
+    let text = recent_text(text_before_caret);
+    if text.trim().is_empty() {
         return Ok(None);
     }
-    let (system, request) = if current.trim().is_empty() {
-        (NEXT_SYSTEM, format!("Written so far: {earlier}"))
-    } else {
-        let before = if earlier.trim().is_empty() {
-            "(none)"
-        } else {
-            earlier.as_str()
-        };
-        (
-            FINISH_SYSTEM,
-            format!(
-                "Text before: {before}\nUnfinished sentence: {}",
-                current.trim_end()
-            ),
-        )
-    };
-    let messages = vec![
-        serde_json::json!({"role": "system", "content": system}),
-        serde_json::json!({"role": "user", "content": request}),
-    ];
-    let tokens = polish::estimated_tokens(&current);
-    let reply = polish::quick_chat(messages, tokens + 64, Duration::from_secs(8), wait_for_load)?;
-    Ok(continuation(text_before_caret, &current, &reply)
-        .filter(|next| !(current.trim().is_empty() && repeats(&earlier, next))))
+    let (earlier, current) = split_for_finish(text);
+    let next_sentence = current.trim().is_empty();
+    let fresh = |part: &String| !next_sentence || !repeats(&earlier, part);
+    let (head, held) = split_last_word(text);
+    let escaped = held.replace('\\', "\\\\").replace('"', "\\\"");
+    let grammar = format!("root ::= \"{escaped}\" [^\\n]*");
+    let mut written = String::new();
+    let mut wanted = true;
+    let ended = polish::quick_continue(
+        &format!("{own_writing}\n{head}"),
+        &grammar,
+        FINISH_TOKENS + polish::estimated_tokens(held),
+        Duration::from_secs(6),
+        wait_for_load,
+        &mut |so_far| {
+            written = so_far.to_string();
+            if let Some(part) = offered(so_far, held, false).filter(fresh) {
+                wanted = on_part(&part);
+            }
+            let sentence_done = so_far
+                .strip_prefix(held)
+                .is_some_and(|rest| sentence_end(rest).is_some());
+            wanted && !sentence_done
+        },
+    )?;
+    if !wanted {
+        return Ok(None);
+    }
+    Ok(offered(&written, held, ended).filter(fresh))
 }
 
 #[cfg(test)]
@@ -444,40 +528,51 @@ mod tests {
     }
 
     #[test]
-    fn only_the_new_words_are_typed() {
-        let text = "Thanks for the call. Please send me the rep";
+    fn a_half_typed_word_is_written_again() {
+        assert_eq!(split_last_word("send me the rep"), ("send me the", " rep"));
+        assert_eq!(split_last_word("send me the "), ("send me the", " "));
+        assert_eq!(split_last_word("Hi"), ("", "Hi"));
+    }
+
+    #[test]
+    fn whole_words_are_offered_while_they_come() {
+        assert_eq!(offered(" rep", " rep", false), None);
+        assert_eq!(offered(" report wh", " rep", false), Some("ort".into()));
         assert_eq!(
-            continuation(
-                text,
-                "Please send me the rep",
-                "Please send me the report when it's ready."
-            ),
+            offered(" report when it's ready. Th", " rep", false),
             Some("ort when it's ready.".into())
         );
-        let text = "Please send me the ";
-        assert_eq!(
-            continuation(
-                text,
-                "Please send me the ",
-                "please send me the report today. Thanks!"
-            ),
-            Some("report today.".into())
+        assert_eq!(offered(" the", " ", true), Some("the".into()));
+        assert_eq!(offered(" send", " send", true), None);
+        // Stopped by the length: the last word may be cut off.
+        assert_eq!(offered(" to the off", " to", false), Some(" the".into()));
+    }
+
+    #[test]
+    fn own_writing_is_plain_sentences_oldest_first() {
+        let newest = "Can you send me the file today? My code is 4821 for the door. It is a secret plan of ours.";
+        let older = "I think this looks good to me. ok sure";
+        let own = own_writing(
+            [newest, older, older, "I asked Anika about it today."].into_iter(),
+            &|word| word != "secret",
         );
-        // After a full stop the next sentence starts with a space.
-        assert_eq!(
-            continuation("Thanks for the call.", "", "Talk to you soon."),
-            Some(" Talk to you soon.".into())
-        );
-        // An answer that rewrote the typed words is refused.
-        assert_eq!(
-            continuation(
-                "Pls send the rep",
-                "Pls send the rep",
-                "Please send the report."
-            ),
-            None
-        );
-        assert_eq!(continuation("Send it", "Send it", "Send it"), None);
+        assert!(own.starts_with(PLAIN_SENTENCES));
+        assert!(own.ends_with("I think this looks good to me.\nCan you send me the file today?\n"));
+        assert!(!own.contains("4821") && !own.contains("secret") && !own.contains("Anika"));
+        let many: Vec<String> = ["red", "blue", "green", "black", "white", "brown"]
+            .map(|color| format!("I like the {color} one more."))
+            .to_vec();
+        assert!(!own_writing(many.iter().map(String::as_str), &|_| true).contains("weekend"));
+    }
+
+    #[test]
+    fn long_text_is_cut_at_a_sentence() {
+        let text = format!("{}The end of it", "This is one sentence. ".repeat(100));
+        let cut = recent_text(&text);
+        assert!(cut.starts_with("This is one") && cut.ends_with("The end of it"));
+        assert!(cut.chars().count() <= CONTEXT_CHARS);
+        // One more letter keeps the start.
+        assert!(recent_text(&format!("{text}s")).starts_with(cut));
     }
 
     #[test]
@@ -485,7 +580,7 @@ mod tests {
         assert!(worth_finishing("I think we should"));
         assert!(worth_finishing("Thanks for the call. "));
         assert!(!worth_finishing("Thanks for the call."));
-        assert!(!worth_finishing("Hi"));
+        assert!(worth_finishing("Hi"));
         assert!(!worth_finishing("Thanks for the call today.\n"));
         assert!(!worth_finishing("let total = items.len()"));
         assert!(!worth_finishing("open https://example.com and then"));
@@ -558,9 +653,14 @@ mod tests {
             "The way it looks right now is not good, I want it to",
         ] {
             let started = std::time::Instant::now();
-            let found = finish(text, true).unwrap();
+            let mut first = None;
+            let found = finish(PLAIN_SENTENCES, text, true, &mut |_| {
+                first.get_or_insert(started.elapsed().as_millis());
+                true
+            })
+            .unwrap();
             println!(
-                "FINISH {text:?} + {found:?} ({} ms)",
+                "FINISH {text:?} + {found:?} (first words {first:?} ms, all {} ms)",
                 started.elapsed().as_millis()
             );
             assert!(found.is_some(), "{text}");

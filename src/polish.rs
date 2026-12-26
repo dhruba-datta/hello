@@ -591,25 +591,7 @@ pub fn quick_chat(
     timeout: Duration,
     wait_for_load: bool,
 ) -> Result<String, QuickError> {
-    if !ready() {
-        return Err(QuickError::Unavailable);
-    }
-    let port = if wait_for_load {
-        wait_until_ready(Instant::now() + START_TIMEOUT).ok_or(QuickError::Loading)?
-    } else {
-        let mut state = lock_state();
-        match state.server.as_mut() {
-            Some(server) => {
-                server.last_used = Instant::now();
-                server.port
-            }
-            None => {
-                drop(state);
-                prewarm();
-                return Err(QuickError::Loading);
-            }
-        }
-    };
+    let port = quick_port(wait_for_load)?;
     let body = serde_json::json!({
         "messages": messages,
         "temperature": 0,
@@ -635,6 +617,100 @@ pub fn quick_chat(
     Ok(clean_reply(&choice.message.content))
 }
 
+fn quick_port(wait_for_load: bool) -> Result<u16, QuickError> {
+    if !ready() {
+        return Err(QuickError::Unavailable);
+    }
+    if wait_for_load {
+        return wait_until_ready(Instant::now() + START_TIMEOUT).ok_or(QuickError::Loading);
+    }
+    {
+        let mut state = lock_state();
+        if let Some(server) = state.server.as_mut() {
+            server.last_used = Instant::now();
+            return Ok(server.port);
+        }
+    }
+    prewarm_for_typing();
+    Err(QuickError::Loading)
+}
+
+/// Continues `prompt` as plain text, held to `grammar`, and hands over the text so far after
+/// every piece. Ends early when `on_text` returns false: closing the connection makes the
+/// helper stop. True when the model came to an end by itself, not at `max_tokens`.
+pub fn quick_continue(
+    prompt: &str,
+    grammar: &str,
+    max_tokens: usize,
+    timeout: Duration,
+    wait_for_load: bool,
+    on_text: &mut dyn FnMut(&str) -> bool,
+) -> Result<bool, QuickError> {
+    let port = quick_port(wait_for_load)?;
+    let body = serde_json::json!({
+        "prompt": prompt,
+        "grammar": grammar,
+        "temperature": 0,
+        "n_predict": max_tokens,
+        "cache_prompt": true,
+        "stream": true,
+    });
+    stream_completion(port, &body, timeout, on_text)
+        .map_err(|error| QuickError::Failed(error.to_string()))
+}
+
+fn stream_completion(
+    port: u16,
+    body: &serde_json::Value,
+    timeout: Duration,
+    on_text: &mut dyn FnMut(&str) -> bool,
+) -> Result<bool> {
+    let body = serde_json::to_vec(body)?;
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let mut stream = TcpStream::connect_timeout(&address, Duration::from_millis(500))?;
+    stream.set_read_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(timeout))?;
+    write!(
+        stream,
+        "POST /completion HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\
+         Content-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    )?;
+    stream.write_all(&body)?;
+    let mut lines = std::io::BufRead::lines(std::io::BufReader::new(stream));
+    let status = lines.next().transpose()?.unwrap_or_default();
+    if status.split_whitespace().nth(1) != Some("200") {
+        bail!("the AI helper refused to continue the text");
+    }
+    let mut text = String::new();
+    for line in lines {
+        let line = line?;
+        // Headers, chunk sizes and blank lines are in between.
+        let Some(data) = line.strip_prefix("data: ") else {
+            continue;
+        };
+        let piece: Piece = serde_json::from_str(data)?;
+        text.push_str(&piece.content);
+        if piece.stop {
+            return Ok(piece.stop_type != "limit");
+        }
+        if !piece.content.is_empty() && !on_text(&text) {
+            return Ok(true);
+        }
+    }
+    bail!("the AI helper stopped in the middle")
+}
+
+#[derive(serde::Deserialize)]
+struct Piece {
+    #[serde(default)]
+    content: String,
+    #[serde(default)]
+    stop: bool,
+    #[serde(default)]
+    stop_type: String,
+}
+
 /// Roughly how many model tokens `text` takes: English runs about four characters a token,
 /// Bangla closer to one and a half.
 pub fn estimated_tokens(text: &str) -> usize {
@@ -645,6 +721,19 @@ pub fn estimated_tokens(text: &str) -> usize {
 
 /// Load the model in the background so it is ready when the dictation ends.
 pub fn prewarm() {
+    load_in_background(false);
+}
+
+/// The same while the owner types: the warm-up for dictations waits for a break, since it
+/// would hold a suggestion up for over a second.
+pub fn prewarm_for_typing() {
+    load_in_background(true);
+}
+
+/// Without a request for this long, the owner has stopped typing.
+const TYPING_BREAK: Duration = Duration::from_secs(12);
+
+fn load_in_background(typing: bool) {
     if !ready() {
         return;
     }
@@ -658,7 +747,7 @@ pub fn prewarm() {
     state.starting = true;
     drop(state);
     start_idle_watch();
-    thread::spawn(|| {
+    thread::spawn(move || {
         let started = Instant::now();
         let server = start_server();
         let mut state = lock_state();
@@ -672,6 +761,14 @@ pub fn prewarm() {
                 let port = server.port;
                 state.server = Some(server);
                 drop(state);
+                while typing
+                    && lock_state()
+                        .server
+                        .as_ref()
+                        .is_some_and(|server| server.last_used.elapsed() < TYPING_BREAK)
+                {
+                    thread::sleep(Duration::from_millis(500));
+                }
                 let context = ContextSnapshot::capture().unwrap_or_default();
                 warm_up(port, tone(&context));
             }

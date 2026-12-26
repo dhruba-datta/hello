@@ -92,7 +92,7 @@ until it has seen how you write, and it only offers words it has seen you use of
   the cursor with the AI model on your Mac and shows the fix. **Tab** uses it. A sentence that
   is right, or only lacks a capital or a full stop, is left alone.
 - **Finish my sentence** (needs AI polish): stop typing for a moment and the AI writes the rest
-  of your sentence in grey, or the next one after a full stop (English). **Tab** uses it;
+  of your sentence in grey, word by word and in the style of your own everyday sentences, or the next one after a full stop (English). **Tab** uses it;
   typing the same words shortens it. **⌥Tab** asks for it at once.
 - Everything stays in `typing-model.json` on your Mac. Password fields are never read, Hello
   pauses while another app holds secure input, and **Forget everything** moves the learned

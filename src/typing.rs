@@ -8,17 +8,18 @@
 //!
 //! With the AI polish model, the same worker finishes the sentence after a short pause (or
 //! at once on ⌥Tab) and checks the grammar of the sentence before the caret
-//! (`typing_ai.rs`); Tab uses either. A finished sentence is kept while the owner types the
-//! same letters, so it only gets shorter.
+//! (`typing_ai.rs`); Tab uses either. The owner's own words show at once and the AI goes on
+//! from them, word by word as it writes. A finished sentence is kept while the owner types
+//! the same letters, so it only gets shorter.
 //!
 //! Nothing here leaves the Mac. Password fields and secure input are never read, and
 //! Hello's own window is skipped.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use color_eyre::eyre::{Result, eyre};
@@ -37,11 +38,19 @@ const COMMAND_FLAG: u64 = 1 << 20;
 const CONTROL_FLAG: u64 = 1 << 18;
 const OPTION_FLAG: u64 = 1 << 19;
 /// How long after the last key press the field is read.
-const LOOK_DELAY: Duration = Duration::from_millis(160);
+const LOOK_DELAY: Duration = Duration::from_millis(90);
 /// The same while a finished sentence is on hand, so the grey text hardly blinks.
 const QUICK_LOOK_DELAY: Duration = Duration::from_millis(50);
 /// How long after a look the AI is asked for the rest of the sentence.
-const ASK_DELAY: Duration = Duration::from_millis(200);
+const ASK_DELAY: Duration = Duration::from_millis(30);
+/// How long after a look a sentence that has ended is checked.
+const ENDED_GRAMMAR_DELAY: Duration = Duration::from_millis(150);
+/// How often growing text from the AI is drawn again.
+const PART_INTERVAL: Duration = Duration::from_millis(80);
+/// How often the AI is tried again while it loads.
+const LOADING_RETRY: Duration = Duration::from_millis(250);
+/// The longest wait for a key press before the timers are looked at.
+const TICK: Duration = Duration::from_millis(40);
 /// Text drawn in a field is checked this soon, then this often: the field may have been
 /// slow to change, or scrolled, moved or emptied without a key press.
 const FIRST_RECHECK: Duration = Duration::from_millis(100);
@@ -185,9 +194,16 @@ enum Key {
         sentence: Sentence,
         result: Result<Option<String>, QuickError>,
     },
+    /// The words the AI has written so far.
+    Part {
+        request: u64,
+        text: String,
+        insertion: String,
+    },
     /// A finished sentence came back.
     Finished {
         generation: u64,
+        request: u64,
         /// The owner pressed ⌥Tab, so an answer that didn't come is explained.
         asked: bool,
         /// The text before the caret the answer continues.
@@ -369,6 +385,13 @@ struct Worker {
     visible: bool,
     prediction: Option<Prediction>,
     ask_at: Option<Instant>,
+    /// The latest request for the rest of a sentence; answers to earlier ones are dropped.
+    request: Arc<AtomicU64>,
+    /// The owner's own sentences, which the AI writes like.
+    own_writing: Arc<str>,
+    own_writing_due: bool,
+    /// The last suggestion used: a sentence that is mostly the AI's isn't checked again.
+    accepted: String,
     inline: Option<Inline>,
     recheck_at: Option<Instant>,
 }
@@ -410,6 +433,10 @@ impl Worker {
             visible: false,
             prediction: None,
             ask_at: None,
+            request: Arc::default(),
+            own_writing: typing_ai::own_writing(std::iter::empty(), &|_| false).into(),
+            own_writing_due: true,
+            accepted: String::new(),
             inline: None,
             recheck_at: None,
         };
@@ -419,7 +446,13 @@ impl Worker {
 
     fn run(mut self, keys: Receiver<Key>) {
         loop {
-            match keys.recv_timeout(Duration::from_millis(40)) {
+            let now = Instant::now();
+            let wait = [self.look_at, self.ask_at, self.grammar_at, self.recheck_at]
+                .into_iter()
+                .flatten()
+                .map(|at| at.saturating_duration_since(now))
+                .fold(TICK, Duration::min);
+            match keys.recv_timeout(wait) {
                 Ok(Key::Press { code, flags }) => self.key_pressed(code, flags),
                 Ok(Key::Accept) => self.accept(),
                 Ok(Key::Forget) => self.forget(),
@@ -430,12 +463,26 @@ impl Worker {
                     result,
                 }) => self.checked(generation, sentence, result),
                 Ok(Key::Click) => self.clicked(),
+                Ok(Key::Part {
+                    request,
+                    text,
+                    insertion,
+                }) => {
+                    if request == self.request.load(Ordering::Relaxed) {
+                        self.predicted(&text, insertion);
+                    }
+                }
                 Ok(Key::Finished {
                     generation,
+                    request,
                     asked,
                     text,
                     result,
-                }) => self.finished(generation, asked, text, result),
+                }) => {
+                    if request == self.request.load(Ordering::Relaxed) {
+                        self.finished(generation, asked, text, result);
+                    }
+                }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
             }
@@ -443,12 +490,6 @@ impl Worker {
                 self.look_at = None;
                 if enabled() {
                     self.look();
-                }
-            }
-            if self.ask_at.is_some_and(|at| Instant::now() >= at) {
-                self.ask_at = None;
-                if enabled() && finish_on() {
-                    self.ask_for_the_rest();
                 }
             }
             if self.recheck_at.is_some_and(|at| Instant::now() >= at) {
@@ -459,6 +500,12 @@ impl Worker {
                 self.grammar_at = None;
                 if grammar_on() {
                     self.check_grammar();
+                }
+            }
+            if self.ask_at.is_some_and(|at| Instant::now() >= at) {
+                self.ask_at = None;
+                if enabled() && finish_on() {
+                    self.ask_for_the_rest();
                 }
             }
             if self.note_until.is_some_and(|at| Instant::now() >= at) {
@@ -495,7 +542,7 @@ impl Worker {
         if shortcut || code == ESCAPE_KEY_CODE {
             self.look_at = None;
             self.grammar_at = None;
-            self.prediction = None;
+            self.drop_prediction();
         } else {
             let delay = if self.prediction.is_some() {
                 QUICK_LOOK_DELAY
@@ -512,8 +559,14 @@ impl Worker {
         self.look_at = None;
         self.grammar_at = None;
         self.ask_at = None;
-        self.prediction = None;
+        self.drop_prediction();
         self.hide();
+    }
+
+    /// Forgets the rest of the sentence, and stops the AI if it is still writing it.
+    fn drop_prediction(&mut self) {
+        self.prediction = None;
+        self.request.fetch_add(1, Ordering::Relaxed);
     }
 
     fn accept(&mut self) {
@@ -537,6 +590,7 @@ impl Worker {
                     chars = insertion.chars().count(),
                     "Hello Type suggestion accepted"
                 );
+                self.accepted = insertion.trim().to_string();
                 // What didn't fit in the field, or the next words, come right after.
                 self.look_at = enabled().then(|| Instant::now() + LOOK_DELAY);
                 self.model.note_accepted();
@@ -595,6 +649,9 @@ impl Worker {
         let Some(sentence) = typing_ai::sentence_before_caret(&focused.text_before_caret) else {
             return;
         };
+        if mostly_accepted(&sentence.text, &self.accepted) {
+            return;
+        }
         if let Some(found) = self.checked.get(&sentence.text) {
             if let Some(fixed) = found.clone() {
                 self.show_fix(sentence, fixed, focused.caret);
@@ -714,7 +771,9 @@ impl Worker {
     /// After a pause: asks the model for the rest of the sentence, without a word if there
     /// is none.
     fn ask_for_the_rest(&mut self) {
-        if self.current.is_some() || crate::suppression::secure_input_enabled() {
+        if matches!(self.current, Some(Current::Fix { .. }))
+            || crate::suppression::secure_input_enabled()
+        {
             return;
         }
         if self.asking {
@@ -730,17 +789,63 @@ impl Worker {
     }
 
     fn request(&mut self, text: String, asked: bool) {
-        self.asking = true;
+        // Words from the owner's own writing that already show stay; the AI goes on from them.
+        let known = self
+            .prediction
+            .as_ref()
+            .and_then(|prediction| prediction.remaining(&text))
+            .unwrap_or_default()
+            .to_string();
         let generation = self.generation;
+        let latest = Arc::clone(&self.request);
+        let request = latest.fetch_add(1, Ordering::Relaxed) + 1;
+        let own_writing = Arc::clone(&self.own_writing);
         std::thread::spawn(move || {
-            let result = typing_ai::finish(&text, asked);
+            let started = Instant::now();
+            let mut sent: Option<Instant> = None;
+            let result = typing_ai::finish(
+                &own_writing,
+                &format!("{text}{known}"),
+                asked,
+                &mut |part| {
+                    if sent.is_none() {
+                        tracing::debug!(
+                            ms = started.elapsed().as_millis() as u64,
+                            "first words from the AI"
+                        );
+                    }
+                    if sent.is_none_or(|at| at.elapsed() >= PART_INTERVAL) {
+                        sent = Some(Instant::now());
+                        send(Key::Part {
+                            request,
+                            text: text.clone(),
+                            insertion: format!("{known}{part}"),
+                        });
+                    }
+                    latest.load(Ordering::Relaxed) == request
+                },
+            )
+            .map(|rest| rest.map(|rest| format!("{known}{rest}")));
             send(Key::Finished {
                 generation,
+                request,
                 asked,
                 text,
                 result,
             });
         });
+    }
+
+    /// Shows `insertion` after `text`, still right when the owner typed the same letters
+    /// meanwhile. Gives the field and what is left when it can't be drawn there.
+    fn predicted(&mut self, text: &str, insertion: String) -> Option<(FocusedText, String)> {
+        let prediction = Prediction::new(text, insertion);
+        let focused = accessibility::focused_text(TEXT_LIMIT).filter(|focused| !focused.secure)?;
+        let rest = prediction
+            .remaining(&focused.text_before_caret)?
+            .to_string();
+        self.prediction = Some(prediction);
+        (!self.show_inline(&rest, &focused)).then_some((focused, rest))
     }
 
     /// Whether the AI finishes the sentence in this field without ⌥Tab.
@@ -762,7 +867,6 @@ impl Worker {
         text: String,
         result: Result<Option<String>, QuickError>,
     ) {
-        self.asking = false;
         let current = generation == self.generation;
         match result {
             Ok(Some(insertion)) => {
@@ -771,23 +875,10 @@ impl Worker {
                     asked,
                     "sentence finished"
                 );
-                // Still right when the owner typed the same letters meanwhile.
-                let prediction = Prediction::new(&text, insertion);
-                let focused = accessibility::focused_text(TEXT_LIMIT).filter(|focused| {
-                    !focused.secure && prediction.remaining(&focused.text_before_caret).is_some()
-                });
-                let Some(focused) = focused else {
-                    if current {
-                        self.hide();
-                    }
-                    return;
-                };
-                let rest = prediction
-                    .remaining(&focused.text_before_caret)
-                    .unwrap_or_default()
-                    .to_string();
-                self.prediction = Some(prediction);
-                if !self.show_inline(&rest, &focused) && asked && current {
+                if let Some((focused, rest)) = self.predicted(&text, insertion)
+                    && asked
+                    && current
+                {
                     self.hide();
                     self.visible = true;
                     self.current = Some(Current::Insert(rest.clone()));
@@ -801,7 +892,7 @@ impl Worker {
             }
             Err(QuickError::Loading) if !asked => {
                 if current {
-                    self.ask_at = Some(Instant::now() + Duration::from_secs(1));
+                    self.ask_at = Some(Instant::now() + LOADING_RETRY);
                 }
             }
             Err(QuickError::Failed(reason)) if !asked => {
@@ -1016,22 +1107,32 @@ impl Worker {
             "typing field"
         );
         let ai = finish_on() && crate::polish::ready();
-        if ai && self.offers_the_rest(focused) {
-            // After a full stop the grammar of that sentence goes first.
-            let delay = if grammar_on() && typing_ai::split_for_finish(text).1.trim().is_empty() {
-                GRAMMAR_PAUSE + ASK_DELAY
+        let offers = ai && self.offers_the_rest(focused);
+        if ai && focused.look.multiline {
+            // Ready by the time there is something to finish, and kept so while typing.
+            crate::polish::prewarm_for_typing();
+        }
+        // The grammar of a sentence that has just ended goes first.
+        let check_first = grammar_on() && text.trim_end().ends_with(['.', '!', '?']);
+        if check_first {
+            self.grammar_at = Some(Instant::now() + ENDED_GRAMMAR_DELAY);
+        }
+        if offers {
+            let delay = if check_first {
+                ENDED_GRAMMAR_DELAY + ASK_DELAY
             } else {
                 ASK_DELAY
             };
             self.ask_at = Some(Instant::now() + delay);
-            return;
         }
+        // The owner's own words are there at once; the AI then goes on from them.
         let (context, prefix) = typing_model::split_at_caret(text);
         let insertion = self
             .model
             .predict(&context, &prefix)
-            // Next to whole sentences, a single word isn't worth a look.
-            .filter(|suggestion| !ai || suggestion.words.len() > 1)
+            .filter(|_| !check_first)
+            // Where no sentence follows, a single word isn't worth a look.
+            .filter(|suggestion| !ai || offers || suggestion.words.len() > 1)
             .map(|suggestion| insertion_text(text, &suggestion))
             .filter(|insertion| !insertion.trim().is_empty());
         let shown = insertion.is_some_and(|insertion| {
@@ -1041,7 +1142,11 @@ impl Worker {
                 has_caret = focused.caret.is_some(),
                 "Hello Type suggestion"
             );
-            self.show_inline(&insertion, focused)
+            let shown = self.show_inline(&insertion, focused);
+            if shown {
+                self.prediction = Some(Prediction::new(text, insertion));
+            }
+            shown
         });
         if !shown {
             self.hide();
@@ -1054,23 +1159,41 @@ impl Worker {
             return;
         };
         let watermark = self.model.history_watermark_ms;
-        let mut newest = watermark;
-        let entries = history.search("");
+        let first = std::mem::take(&mut self.own_writing_due);
+        let entries = history.newer_than(if first {
+            self.model.forgotten_ms
+        } else {
+            watermark
+        });
+        let newest = entries.iter().map(|entry| entry.timestamp_ms).max();
         for entry in entries.iter().rev() {
-            if entry.timestamp_ms <= watermark {
-                continue;
+            if entry.timestamp_ms > watermark {
+                self.model.learn_text(&entry.final_text, entry.timestamp_ms);
             }
-            self.model.learn_text(&entry.final_text, entry.timestamp_ms);
-            newest = newest.max(entry.timestamp_ms);
         }
-        if newest > watermark {
+        if let Some(newest) = newest.filter(|newest| *newest > watermark) {
             self.model.history_watermark_ms = newest;
+            // Read again in full the next time, now that there is more of it.
+            self.own_writing_due = !first;
             self.publish_stats();
+        }
+        if first {
+            let common = self.model.common_words();
+            self.own_writing = typing_ai::own_writing(
+                entries.iter().map(|entry| entry.final_text.as_str()),
+                &|word| common.contains(word),
+            )
+            .into();
+            tracing::info!(
+                sentences = self.own_writing.lines().count(),
+                "sentences for the AI to write like"
+            );
         }
     }
 
     fn forget(&mut self) {
         self.hide();
+        self.drop_prediction();
         self.session = None;
         if let Some(path) = &self.path
             && path.exists()
@@ -1080,7 +1203,11 @@ impl Worker {
         }
         self.model = TypingModel::default();
         // Only what is written from now on is learned, dictations included.
-        self.model.history_watermark_ms = crate::events::now_ms();
+        let now = crate::events::now_ms();
+        self.model.history_watermark_ms = now;
+        self.model.forgotten_ms = now;
+        self.own_writing = typing_ai::own_writing(std::iter::empty(), &|_| false).into();
+        self.own_writing_due = true;
         self.save();
         self.publish_stats();
         tracing::info!("Hello Type forgot everything it learned");
@@ -1118,6 +1245,13 @@ fn complete_end(text: &str) -> usize {
         .rev()
         .find(|(_, character)| !(character.is_alphanumeric() || *character == '\''))
         .map_or(0, |(index, character)| index + character.len_utf8())
+}
+
+/// Whether at least half of `sentence` is the suggestion the owner just used.
+fn mostly_accepted(sentence: &str, accepted: &str) -> bool {
+    !accepted.is_empty()
+        && sentence.ends_with(accepted)
+        && accepted.split_whitespace().count() * 2 >= sentence.split_whitespace().count()
 }
 
 /// Whether the rest of a sentence could be drawn at the caret: nothing follows it, or only
@@ -1262,6 +1396,15 @@ mod tests {
             prediction.remaining("I think we should move the call"),
             None
         );
+    }
+
+    #[test]
+    fn a_sentence_mostly_from_the_ai_is_not_checked() {
+        let sentence = "Can you please look into it and let me know?";
+        assert!(mostly_accepted(sentence, "into it and let me know?"));
+        assert!(!mostly_accepted(sentence, "me know?"));
+        assert!(!mostly_accepted(sentence, ""));
+        assert!(!mostly_accepted("She go to the office.", "let me know?"));
     }
 
     #[test]

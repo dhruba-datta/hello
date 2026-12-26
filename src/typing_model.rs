@@ -6,7 +6,7 @@
 //! the same two (or one) words often enough, so a fresh install stays silent until Hello
 //! has seen how the owner writes.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use color_eyre::eyre::{Result, WrapErr};
@@ -18,6 +18,9 @@ pub const SENTENCE_START: &str = "<s>";
 const MAX_WORD_CHARS: usize = 30;
 /// Suggest at most this many words in one go.
 const MAX_SUGGESTED_WORDS: usize = 3;
+/// See [`TypingModel::common_words`].
+const COMMON_SHARE: u64 = 1_200;
+const MIN_COMMON: u64 = 5;
 /// Above this many distinct contexts the rarest ones are dropped.
 const MAX_CONTEXTS: usize = 150_000;
 
@@ -36,6 +39,8 @@ pub struct TypingModel {
     pub accepted: u64,
     /// Dictations up to this time have been learned.
     pub history_watermark_ms: u64,
+    /// Dictations up to this time were forgotten on request.
+    pub forgotten_ms: u64,
     /// Unix milliseconds of the last thing learned.
     pub last_learned_ms: u64,
     #[serde(skip)]
@@ -101,6 +106,21 @@ impl TypingModel {
     /// Distinct words seen so far.
     pub fn word_count(&self) -> usize {
         self.unigrams.len()
+    }
+
+    /// The words the owner uses all the time, lower case: at least one in
+    /// `COMMON_SHARE` of all their words.
+    pub fn common_words(&self) -> HashSet<String> {
+        let mut counts: HashMap<String, u64> = HashMap::new();
+        let mut total = 0;
+        for (word, count) in &self.unigrams {
+            let word = word.to_lowercase().replace('\u{2019}', "'");
+            *counts.entry(word).or_default() += u64::from(*count);
+            total += u64::from(*count);
+        }
+        let least = (total / COMMON_SHARE).max(MIN_COMMON);
+        counts.retain(|_, count| *count >= least);
+        counts.into_keys().collect()
     }
 
     pub fn note_accepted(&mut self) {
@@ -381,6 +401,18 @@ mod tests {
         assert_eq!(clean_word("https://hello.minutecampus.com"), None);
         assert_eq!(clean_word("sk-abcdefghijklmnopqrstuvwxyz0123456789"), None);
         assert_eq!(clean_word("mp3"), Some("mp3".into()));
+    }
+
+    #[test]
+    fn common_words_are_the_ones_used_all_the_time() {
+        let mut model = TypingModel::default();
+        for _ in 0..3 {
+            model.learn_text("Please check it. Can you please check?", 1);
+        }
+        model.learn_text("The merger is a surprise.", 2);
+        let common = model.common_words();
+        assert!(common.contains("please") && common.contains("check"));
+        assert!(!common.contains("merger"));
     }
 
     #[test]

@@ -13965,7 +13965,7 @@ fn format_count(count: usize) -> String {
 
 /// Hello's release number, shown in the app and used for updates. Keep it equal to
 /// CFBundleShortVersionString in app/Info.plist and the version in Cargo.toml.
-pub(crate) const APP_VERSION: &str = "1.3.7";
+pub(crate) const APP_VERSION: &str = "1.3.8";
 
 /// Hello's logo for the top of the sidebar: the app icon's body without its shadow margin
 /// (`branding/make-icon.py` draws it). Decoded once and shared, so the window doesn't redo
@@ -16325,7 +16325,7 @@ impl AppWindow {
                     settings_panel().child(
                         settings_row(
                             "Everything stays on this Mac",
-                            "What Hello learns is kept in its data folder and never leaves your Mac. The grammar check and Finish my sentence use the AI model on this Mac too. Password fields and secure keyboard entry are never read. Forget everything moves the learned words to the Trash.",
+                            "What Hello learns is kept in its data folder and never leaves your Mac. The grammar check and Finish my sentence use the AI model on this Mac too; to write like you, it sees some everyday sentences from your History, without names or numbers. Password fields and secure keyboard entry are never read. Forget everything moves the learned words to the Trash.",
                             forget,
                         )
                         .border_b_0(),

@@ -533,6 +533,9 @@ unsafe extern "C" fn event_callback(
             .reset();
         return event;
     }
+    if matches!(input, InputEvent::MouseDown) {
+        crate::typing::observe_click();
+    }
     // Hello Type watches typing and takes Tab while a suggestion is on screen.
     if let InputEvent::Key { code, down, flags } = input
         && matches!(

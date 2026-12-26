@@ -13965,7 +13965,7 @@ fn format_count(count: usize) -> String {
 
 /// Hello's release number, shown in the app and used for updates. Keep it equal to
 /// CFBundleShortVersionString in app/Info.plist and the version in Cargo.toml.
-pub(crate) const APP_VERSION: &str = "1.3.6";
+pub(crate) const APP_VERSION: &str = "1.3.7";
 
 /// Hello's logo for the top of the sidebar: the app icon's body without its shadow margin
 /// (`branding/make-icon.py` draws it). Decoded once and shared, so the window doesn't redo
@@ -16179,9 +16179,9 @@ impl AppWindow {
         let finish_row = settings_row(
             "Finish my sentence",
             if ai_ready {
-                "Press ⌥Tab and the AI writes the rest of your sentence. Press Tab to use it, or keep typing."
+                "Stop typing for a moment and the AI writes the rest of your sentence in grey. Press Tab to use it, or keep typing. ⌥Tab asks for it at once. With Suggest while typing off, only ⌥Tab does."
             } else {
-                "Needs AI polish: turn it on in Settings → Dictation first. Then ⌥Tab writes the rest of your sentence."
+                "Needs AI polish: turn it on in Settings → Dictation first. Then the AI writes the rest of your sentence in grey when you stop typing."
             },
             toggle(finish_position),
         )
@@ -16197,7 +16197,7 @@ impl AppWindow {
         let armed = self.typing_forget_armed;
         let suggest_row = settings_row(
             "Suggest while typing",
-            "Grey text next to the cursor in any app. Press Tab to accept it, or keep typing.",
+            "Grey text right after the cursor, inside the text box you type in. Press Tab to accept it, or keep typing.",
             toggle(suggest_position),
         )
         .id("typing-suggest")

@@ -56,6 +56,11 @@ unsafe extern "C" {
     ) -> i32;
 }
 
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGColorGetTypeID() -> usize;
+}
+
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
     fn CFGetTypeID(value: CfTypeRef) -> usize;
@@ -80,12 +85,24 @@ unsafe extern "C" {
     fn CFArrayGetValueAtIndex(array: CfTypeRef, index: isize) -> CfTypeRef;
     fn CFHash(value: CfTypeRef) -> usize;
     fn CFNumberGetTypeID() -> usize;
+    fn CFDictionaryGetTypeID() -> usize;
+    fn CFDictionaryGetValue(dictionary: CfTypeRef, key: CfTypeRef) -> CfTypeRef;
+    fn CFAttributedStringGetTypeID() -> usize;
+    fn CFAttributedStringGetLength(string: CfTypeRef) -> isize;
+    fn CFAttributedStringGetAttribute(
+        string: CfTypeRef,
+        location: isize,
+        name: CfStringRef,
+        effective_range: *mut CfRange,
+    ) -> CfTypeRef;
     fn CFNumberGetValue(number: CfTypeRef, number_type: isize, value: *mut c_void) -> bool;
     static kCFBooleanTrue: CfTypeRef;
 }
 
 /// `kCFNumberSInt64Type`.
 const CF_NUMBER_SINT64: isize = 4;
+/// `kCFNumberDoubleType`.
+const CF_NUMBER_DOUBLE: isize = 13;
 
 /// A key shortcut shown in an app's menus.
 #[derive(Clone, Debug, PartialEq)]
@@ -189,6 +206,26 @@ pub struct FocusedText {
     pub secure: bool,
     /// Where the caret is, when the app says.
     pub caret: Option<ScreenRect>,
+    /// What is needed to draw text at the caret as if the field had typed it.
+    pub look: FieldLook,
+}
+
+/// How the text around the caret looks, as far as the app says.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FieldLook {
+    /// A field for longer text (a message, a document), not a search or address field.
+    pub multiline: bool,
+    /// The field on screen.
+    pub frame: Option<ScreenRect>,
+    /// Where its lines of text start.
+    pub text_left: Option<f64>,
+    /// The text after the caret on the same line. macOS's own word prediction shows up here
+    /// too.
+    pub follows: String,
+    /// PostScript name and size.
+    pub font: Option<(String, f64)>,
+    /// sRGB red, green and blue.
+    pub color: Option<(f64, f64, f64)>,
 }
 
 /// The focused text field, with up to `limit` characters before the caret. `None` when no
@@ -658,42 +695,152 @@ fn capture_focused_text(limit: usize) -> Result<FocusedText> {
             },
         )?
     };
-    // A zero-length range at the caret gives its bounds in most apps; others only answer
-    // for a character, so fall back to the right edge of the one before the caret.
-    let caret = bounds_for_range(
-        &focused,
-        CfRange {
-            location: caret_range.location,
-            length: 0,
-        },
-    )
-    .filter(|rect| rect.height > 0.0)
-    .or_else(|| {
-        (caret_range.location > 0)
-            .then(|| {
-                bounds_for_range(
-                    &focused,
-                    CfRange {
-                        location: caret_range.location - 1,
-                        length: 1,
-                    },
-                )
-                .filter(|rect| rect.height > 0.0)
-                .map(|rect| ScreenRect {
-                    x: rect.x + rect.width,
-                    width: 0.0,
-                    ..rect
-                })
-            })
-            .flatten()
+    // The right edge of the character before the caret is the surest: for an empty range at
+    // the end of the text, macOS's own text views answer one line too high. The empty range
+    // is for the start of a line, and for apps that only answer for it.
+    let after_character = (caret_range.location > 0 && !text_before_caret.ends_with(['\n', '\r']))
+        .then(|| {
+            bounds_for_range(
+                &focused,
+                CfRange {
+                    location: caret_range.location - 1,
+                    length: 1,
+                },
+            )
+        })
+        .flatten()
+        .filter(|rect| rect.height > 0.0)
+        .map(|rect| ScreenRect {
+            x: rect.x + rect.width,
+            width: 0.0,
+            ..rect
+        });
+    let caret = after_character.or_else(|| {
+        bounds_for_range(
+            &focused,
+            CfRange {
+                location: caret_range.location,
+                length: 0,
+            },
+        )
+        .filter(|rect| rect.height > 0.0)
     });
+    let look = field_look(&focused, caret_range, role == "AXTextArea");
     Ok(FocusedText {
         pid,
         element,
-        text_before_caret,
+        // Web editors put a no-break space where a space was typed at the end of a line.
+        text_before_caret: text_before_caret.replace('\u{a0}', " "),
         secure,
         caret,
+        look,
     })
+}
+
+/// Characters after the caret looked at for text on the same line.
+const LINE_AHEAD: isize = 60;
+
+fn field_look(element: &CfObject, caret: CfRange, multiline: bool) -> FieldLook {
+    let one_character = |location: isize| CfRange {
+        location,
+        length: 1,
+    };
+    let ahead = optional_number(element, c"AXNumberOfCharacters")
+        .map_or(1, |count| count as isize - caret.location)
+        .min(LINE_AHEAD);
+    let follows = if caret.length > 0 {
+        // Typing would replace a selection, so nothing is ever offered over one.
+        '\u{fffc}'.to_string()
+    } else if ahead > 0 {
+        let range = CfRange {
+            location: caret.location,
+            length: ahead,
+        };
+        string_for_range(element, range)
+            .ok()
+            .and_then(|next| next.lines().next().map(|line| line.trim_end().to_string()))
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let frame = copy_attribute(element, c"AXFrame", "the field has no frame")
+        .ok()
+        .and_then(|value| {
+            let mut rect = ScreenRect::default();
+            unsafe { AXValueGetValue(value.0, AX_VALUE_CG_RECT, (&raw mut rect).cast()) }
+                .then_some(rect)
+        })
+        .filter(|rect| rect.width > 0.0 && rect.height > 0.0);
+    let text_left = (caret.location > 0)
+        .then(|| bounds_for_range(element, one_character(0)))
+        .flatten()
+        .filter(|rect| rect.height > 0.0)
+        .map(|rect| rect.x);
+    let (font, color) = (caret.location > 0)
+        .then(|| text_style(element, one_character(caret.location - 1)))
+        .flatten()
+        .unwrap_or_default();
+    FieldLook {
+        multiline,
+        frame,
+        text_left,
+        follows,
+        font,
+        color,
+    }
+}
+
+type TextStyle = (Option<(String, f64)>, Option<(f64, f64, f64)>);
+
+/// The font and colour of the character in `range`.
+fn text_style(element: &CfObject, range: CfRange) -> Option<TextStyle> {
+    let value = parameterized_value(element, c"AXAttributedStringForRange", range).ok()?;
+    // SAFETY: The types of the string and of each attribute are checked before they are read,
+    // and `value` keeps them alive.
+    unsafe {
+        if CFGetTypeID(value.0) != CFAttributedStringGetTypeID()
+            || CFAttributedStringGetLength(value.0) < 1
+        {
+            return None;
+        }
+        let attribute = |name: &std::ffi::CStr| {
+            let name = CfObject(cf_string_literal(name).ok()?);
+            let found = CFAttributedStringGetAttribute(value.0, 0, name.0, ptr::null_mut());
+            (!found.is_null()).then_some(found)
+        };
+        let font = attribute(c"AXFont").and_then(|font| {
+            if CFGetTypeID(font) != CFDictionaryGetTypeID() {
+                return None;
+            }
+            let entry = |name: &std::ffi::CStr| {
+                let name = CfObject(cf_string_literal(name).ok()?);
+                let found = CFDictionaryGetValue(font, name.0);
+                (!found.is_null()).then_some(found)
+            };
+            let name = cf_string(entry(c"AXFontName")?).ok()?;
+            let size = entry(c"AXFontSize")?;
+            if CFGetTypeID(size) != CFNumberGetTypeID() {
+                return None;
+            }
+            let mut points = 0.0_f64;
+            CFNumberGetValue(size, CF_NUMBER_DOUBLE, (&raw mut points).cast())
+                .then_some((name, points))
+        });
+        let color = attribute(c"AXForegroundColor").and_then(|color| {
+            if CFGetTypeID(color) != CGColorGetTypeID() {
+                return None;
+            }
+            let color = &*color.cast::<objc2_core_graphics::CGColor>();
+            let color = objc2_app_kit::NSColor::colorWithCGColor(color)?
+                .colorUsingColorSpace(&objc2_app_kit::NSColorSpace::sRGBColorSpace())?;
+            Some((
+                color.redComponent(),
+                color.greenComponent(),
+                color.blueComponent(),
+            ))
+        });
+        Some((font, color))
+    }
 }
 
 fn capture_selected_text() -> Result<String> {

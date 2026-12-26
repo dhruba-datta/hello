@@ -821,6 +821,9 @@ async fn drive_ui(
                     crate::typing::OverlayCommand::Show { text, caret, kind } => {
                         overlay.show(&text, caret, kind, mtm)
                     }
+                    crate::typing::OverlayCommand::Inline { lines, spot } => {
+                        overlay.show_inline(&lines, &spot, mtm)
+                    }
                     crate::typing::OverlayCommand::Hide => overlay.hide(),
                 }
             }

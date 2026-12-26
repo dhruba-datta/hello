@@ -23,7 +23,9 @@ const GRAMMAR_EXAMPLES: [(&str, &str); 3] = [
     ),
 ];
 
-const FINISH_SYSTEM: &str = "You help someone finish the sentence they are typing. You get the text they wrote before it and the unfinished sentence. Return the whole sentence finished: start with exactly the words they already typed, then add the rest (at most 12 more words). Match their language, tone and style. Don't add names, numbers, dates or facts they haven't written; keep it general. Return only the sentence.";
+const FINISH_SYSTEM: &str = "You help someone finish the sentence they are typing. You get the text they wrote before it and the unfinished sentence. Return the whole sentence finished: start with exactly the words they already typed, then add the rest (usually 6 to 16 more words). Match their language, tone and style. Don't add names, numbers, dates or facts they haven't written; keep it general. Return only the sentence.";
+
+const NEXT_SYSTEM: &str = "You help someone write a message. You get what they wrote so far. Return only the one sentence they would most likely write next (5 to 16 words), as them, not as a reply to them. Don't repeat or reword what they already wrote. Match their language, tone and style. Don't add names, numbers, dates or facts they haven't written; keep it general.";
 
 /// The fewest and most words a checked sentence has.
 const MIN_WORDS: usize = 3;
@@ -32,7 +34,10 @@ const MAX_WORDS: usize = 40;
 pub const MAX_SENTENCE_CHARS: usize = 240;
 /// How much earlier text goes with a sentence to finish.
 const FINISH_CONTEXT_CHARS: usize = 600;
-const MAX_FINISH_WORDS: usize = 20;
+const MAX_FINISH_WORDS: usize = 24;
+/// Words typed before Hello offers to finish a sentence by itself: with fewer, the rest is a
+/// guess.
+const MIN_WORDS_TO_OFFER: usize = 2;
 
 /// The sentence right before the caret, and the spaces after it.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -273,28 +278,61 @@ pub fn continuation(text_before_caret: &str, current: &str, reply: &str) -> Opti
     Some(insertion)
 }
 
-/// Asks the model to finish the sentence before the caret. Waits for the model to load:
-/// the owner asked for it.
-pub fn finish(text_before_caret: &str) -> Result<Option<String>, QuickError> {
+/// Whether to offer the rest of the sentence without being asked: an unfinished English
+/// sentence with a few words, or the start of the next one after a sentence. Links, code and
+/// commands are left alone.
+pub fn worth_finishing(text_before_caret: &str) -> bool {
+    let (earlier, current) = split_for_finish(text_before_caret);
+    let prose = |text: &str| {
+        let words: Vec<&str> = text.split_whitespace().collect();
+        words.len() >= MIN_WORDS_TO_OFFER && looks_like_english_prose(text, &words)
+    };
+    if current.trim().is_empty() {
+        let last = earlier[sentence_start(&earlier)..].trim();
+        return !text_before_caret.ends_with('\n') && prose(last);
+    }
+    !current.trim_end().ends_with(['.', '!', '?', '\u{0964}']) && prose(&current)
+}
+
+/// Whether `next` was already written in `earlier`, case and punctuation aside.
+fn repeats(earlier: &str, next: &str) -> bool {
+    let next = plain_words(next);
+    plain_words(earlier)
+        .windows(next.len().max(1))
+        .any(|words| words == next)
+}
+
+/// Asks the model to finish the sentence before the caret. With `wait_for_load` (the owner
+/// asked for it) it waits for the model to load.
+pub fn finish(text_before_caret: &str, wait_for_load: bool) -> Result<Option<String>, QuickError> {
     let (earlier, current) = split_for_finish(text_before_caret);
     if earlier.trim().is_empty() && current.trim().is_empty() {
         return Ok(None);
     }
-    let earlier = if earlier.trim().is_empty() {
-        "(none)".to_string()
+    let (system, request) = if current.trim().is_empty() {
+        (NEXT_SYSTEM, format!("Written so far: {earlier}"))
     } else {
-        earlier
+        let before = if earlier.trim().is_empty() {
+            "(none)"
+        } else {
+            earlier.as_str()
+        };
+        (
+            FINISH_SYSTEM,
+            format!(
+                "Text before: {before}\nUnfinished sentence: {}",
+                current.trim_end()
+            ),
+        )
     };
     let messages = vec![
-        serde_json::json!({"role": "system", "content": FINISH_SYSTEM}),
-        serde_json::json!({
-            "role": "user",
-            "content": format!("Text before: {earlier}\nUnfinished sentence: {}", current.trim_end()),
-        }),
+        serde_json::json!({"role": "system", "content": system}),
+        serde_json::json!({"role": "user", "content": request}),
     ];
     let tokens = polish::estimated_tokens(&current);
-    let reply = polish::quick_chat(messages, tokens + 64, Duration::from_secs(8), true)?;
-    Ok(continuation(text_before_caret, &current, &reply))
+    let reply = polish::quick_chat(messages, tokens + 64, Duration::from_secs(8), wait_for_load)?;
+    Ok(continuation(text_before_caret, &current, &reply)
+        .filter(|next| !(current.trim().is_empty() && repeats(&earlier, next))))
 }
 
 #[cfg(test)]
@@ -442,6 +480,26 @@ mod tests {
         assert_eq!(continuation("Send it", "Send it", "Send it"), None);
     }
 
+    #[test]
+    fn only_unfinished_sentences_are_finished_unasked() {
+        assert!(worth_finishing("I think we should"));
+        assert!(worth_finishing("Thanks for the call. "));
+        assert!(!worth_finishing("Thanks for the call."));
+        assert!(!worth_finishing("Hi"));
+        assert!(!worth_finishing("Thanks for the call today.\n"));
+        assert!(!worth_finishing("let total = items.len()"));
+        assert!(!worth_finishing("open https://example.com and then"));
+        assert!(!worth_finishing("আমি আজ অফিসে যাব"));
+        assert!(!worth_finishing(""));
+    }
+
+    #[test]
+    fn a_sentence_already_written_is_not_the_next_one() {
+        let earlier = "Hi Anika. Thanks for sending the files over.";
+        assert!(repeats(earlier, "thanks for sending the files over"));
+        assert!(!repeats(earlier, "I'll look at them today."));
+    }
+
     /// Runs the grammar check and sentence finishing on the AI polish model, through the
     /// same code the app uses. Needs the model downloaded and
     /// `HELLO_POLISH_SERVER=/Applications/Hello.app/Contents/MacOS/hello-polish`.
@@ -491,14 +549,21 @@ mod tests {
             "Thanks for the call today. Please send me the rep",
             "I looked at the new design and I think the colors ",
             "Hi Anika, quick question about the invoice. Could you",
+            "Thanks for sending the files over. ",
+            "Hi Anika, I looked at the draft today. The first page looks great. ",
+            "I think",
+            "I was thinking we should move the meeting because",
+            "can you please check why the website is not",
+            "We finished the first part of the project. Now we need to",
+            "The way it looks right now is not good, I want it to",
         ] {
             let started = std::time::Instant::now();
-            let found = finish(text).unwrap();
+            let found = finish(text, true).unwrap();
             println!(
                 "FINISH {text:?} + {found:?} ({} ms)",
                 started.elapsed().as_millis()
             );
-            assert!(found.is_some());
+            assert!(found.is_some(), "{text}");
         }
     }
 }

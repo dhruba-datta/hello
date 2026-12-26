@@ -3,11 +3,13 @@
 //! The keyboard tap (`suppression.rs`) reports key presses here. After a short pause the
 //! worker reads the focused text field through Accessibility, learns the words that were
 //! completed since the last look, and asks the model (`typing_model.rs`) for what comes
-//! next. The main loop shows the answer in a small overlay at the caret
+//! next. The main loop draws the answer as grey text at the caret, inside the text field
 //! (`typing_overlay.rs`); Tab, swallowed by the tap while a suggestion shows, types it.
 //!
-//! With the AI polish model, the same worker checks the grammar of the sentence before the
-//! caret after a pause and finishes the sentence on ⌥Tab (`typing_ai.rs`); Tab uses either.
+//! With the AI polish model, the same worker finishes the sentence after a short pause (or
+//! at once on ⌥Tab) and checks the grammar of the sentence before the caret
+//! (`typing_ai.rs`); Tab uses either. A finished sentence is kept while the owner types the
+//! same letters, so it only gets shorter.
 //!
 //! Nothing here leaves the Mac. Password fields and secure input are never read, and
 //! Hello's own window is skipped.
@@ -22,11 +24,12 @@ use std::time::{Duration, Instant};
 use color_eyre::eyre::{Result, eyre};
 use serde::{Deserialize, Serialize};
 
-use crate::accessibility::{self, ScreenRect};
+use crate::accessibility::{self, FocusedText, ScreenRect};
 use crate::history::History;
 use crate::polish::QuickError;
 use crate::typing_ai::{self, Sentence};
 use crate::typing_model::{self, SENTENCE_START, Suggestion, TypingModel};
+use crate::typing_overlay::InlineSpot;
 
 const TAB_KEY_CODE: u16 = 48;
 const ESCAPE_KEY_CODE: u16 = 53;
@@ -35,10 +38,33 @@ const CONTROL_FLAG: u64 = 1 << 18;
 const OPTION_FLAG: u64 = 1 << 19;
 /// How long after the last key press the field is read.
 const LOOK_DELAY: Duration = Duration::from_millis(160);
+/// The same while a finished sentence is on hand, so the grey text hardly blinks.
+const QUICK_LOOK_DELAY: Duration = Duration::from_millis(50);
+/// How long after a look the AI is asked for the rest of the sentence.
+const ASK_DELAY: Duration = Duration::from_millis(200);
+/// Text drawn in a field is checked this soon, then this often: the field may have been
+/// slow to change, or scrolled, moved or emptied without a key press.
+const FIRST_RECHECK: Duration = Duration::from_millis(100);
+const RECHECK: Duration = Duration::from_millis(300);
+/// Unused grey text goes away after this.
+const INLINE_TIME: Duration = Duration::from_secs(30);
+/// Apps where a line is a command, not a sentence.
+const TERMINALS: [&str; 8] = [
+    "com.apple.Terminal",
+    "com.googlecode.iterm2",
+    "com.mitchellh.ghostty",
+    "dev.warp.Warp-Stable",
+    "net.kovidgoyal.kitty",
+    "org.alacritty",
+    "com.github.wez.wezterm",
+    "co.zeit.hyper",
+];
 /// How long a pause in typing is before the sentence before the caret is checked.
 const GRAMMAR_PAUSE: Duration = Duration::from_millis(900);
 /// How long a short message ("Turn on AI polish…") stays.
 const NOTE_TIME: Duration = Duration::from_millis(2_500);
+/// Shown after ⌥Tab until the answer is there.
+const WRITING: &str = "Writing…";
 /// Checked sentences remembered, so a pause doesn't ask the model again.
 const CHECKED_LIMIT: usize = 300;
 /// Characters read before the caret.
@@ -57,7 +83,8 @@ pub struct TypingSettings {
     pub learn_from_typing: bool,
     /// Check the grammar of the sentence before the caret with the AI polish model.
     pub check_grammar: bool,
-    /// Finish the sentence with the AI polish model on ⌥Tab.
+    /// Finish the sentence with the AI polish model: on ⌥Tab, and after a pause while
+    /// `enabled` is on.
     pub finish_sentence: bool,
 }
 
@@ -150,6 +177,8 @@ enum Key {
     Forget,
     /// ⌥Tab: finish the sentence.
     Finish,
+    /// A mouse button went down: the caret may move.
+    Click,
     /// A grammar check came back.
     Checked {
         generation: u64,
@@ -159,6 +188,10 @@ enum Key {
     /// A finished sentence came back.
     Finished {
         generation: u64,
+        /// The owner pressed ⌥Tab, so an answer that didn't come is explained.
+        asked: bool,
+        /// The text before the caret the answer continues.
+        text: String,
         result: Result<Option<String>, QuickError>,
     },
 }
@@ -194,6 +227,13 @@ pub fn observe_key(code: u16, down: bool, flags: u64) -> KeyDecision {
     KeyDecision::Pass
 }
 
+/// Called on the event-tap thread for every mouse press. Never blocks.
+pub fn observe_click() {
+    if active() {
+        send(Key::Click);
+    }
+}
+
 fn send(key: Key) {
     if let Some(keys) = KEYS.get() {
         let _ = keys.try_send(key);
@@ -203,11 +243,9 @@ fn send(key: Key) {
 /// What a shown suggestion is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SuggestionKind {
-    /// The next words, from the owner's own writing.
-    Next,
     /// The sentence before the caret with its grammar fixed.
     Fix,
-    /// The rest of the sentence, written by the AI.
+    /// The rest of the sentence, where it can't be drawn in the field.
     Finish,
     /// A short message, not a suggestion: Tab does nothing.
     Note,
@@ -220,6 +258,11 @@ pub enum OverlayCommand {
         text: String,
         caret: Option<ScreenRect>,
         kind: SuggestionKind,
+    },
+    /// Grey text at the caret, as part of the field.
+    Inline {
+        lines: Vec<String>,
+        spot: InlineSpot,
     },
     Hide,
 }
@@ -248,6 +291,50 @@ struct Session {
     learned_tail: String,
     /// The last learned tokens, the context for the next ones.
     context: Vec<String>,
+    /// The AI doesn't finish sentences here by itself.
+    terminal: bool,
+}
+
+/// The rest of a sentence from the AI, kept while the owner types along with it.
+struct Prediction {
+    /// The end of the text it continues.
+    base: String,
+    insertion: String,
+}
+
+impl Prediction {
+    fn new(text: &str, insertion: String) -> Self {
+        Self {
+            base: tail(text),
+            insertion,
+        }
+    }
+
+    /// What is left of it when `text` is the text before the caret now. `None` when
+    /// something else was typed or nothing is left.
+    fn remaining(&self, text: &str) -> Option<&str> {
+        let ends = self
+            .insertion
+            .char_indices()
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>();
+        ends.into_iter()
+            .rev()
+            .find(|end| {
+                text.strip_suffix(&self.insertion[..*end])
+                    .is_some_and(|before| before.ends_with(&self.base))
+            })
+            .map(|end| &self.insertion[end..])
+            .filter(|rest| rest.chars().any(char::is_alphanumeric))
+    }
+}
+
+/// Text drawn in a field, to notice when it no longer belongs there.
+struct Inline {
+    text: String,
+    element: usize,
+    spot: InlineSpot,
+    until: Instant,
 }
 
 /// What Tab does with the suggestion on screen.
@@ -278,6 +365,12 @@ struct Worker {
     checked: HashMap<String, Option<String>>,
     /// When a short message goes away.
     note_until: Option<Instant>,
+    /// Something is on screen.
+    visible: bool,
+    prediction: Option<Prediction>,
+    ask_at: Option<Instant>,
+    inline: Option<Inline>,
+    recheck_at: Option<Instant>,
 }
 
 impl Worker {
@@ -314,6 +407,11 @@ impl Worker {
             asking: false,
             checked: HashMap::new(),
             note_until: None,
+            visible: false,
+            prediction: None,
+            ask_at: None,
+            inline: None,
+            recheck_at: None,
         };
         worker.publish_stats();
         worker
@@ -331,7 +429,13 @@ impl Worker {
                     sentence,
                     result,
                 }) => self.checked(generation, sentence, result),
-                Ok(Key::Finished { generation, result }) => self.finished(generation, result),
+                Ok(Key::Click) => self.clicked(),
+                Ok(Key::Finished {
+                    generation,
+                    asked,
+                    text,
+                    result,
+                }) => self.finished(generation, asked, text, result),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
             }
@@ -340,6 +444,16 @@ impl Worker {
                 if enabled() {
                     self.look();
                 }
+            }
+            if self.ask_at.is_some_and(|at| Instant::now() >= at) {
+                self.ask_at = None;
+                if enabled() && finish_on() {
+                    self.ask_for_the_rest();
+                }
+            }
+            if self.recheck_at.is_some_and(|at| Instant::now() >= at) {
+                self.recheck_at = None;
+                self.recheck();
             }
             if self.grammar_at.is_some_and(|at| Instant::now() >= at) {
                 self.grammar_at = None;
@@ -351,7 +465,7 @@ impl Worker {
                 self.note_until = None;
                 self.hide();
             }
-            if !active() && (self.current.is_some() || self.note_until.is_some()) {
+            if !active() && self.visible {
                 self.note_until = None;
                 self.hide();
             }
@@ -377,26 +491,42 @@ impl Worker {
         self.note_until = None;
         self.hide();
         let shortcut = flags & (COMMAND_FLAG | CONTROL_FLAG) != 0;
+        self.ask_at = None;
         if shortcut || code == ESCAPE_KEY_CODE {
             self.look_at = None;
             self.grammar_at = None;
+            self.prediction = None;
         } else {
-            self.look_at = enabled().then(|| Instant::now() + LOOK_DELAY);
+            let delay = if self.prediction.is_some() {
+                QUICK_LOOK_DELAY
+            } else {
+                LOOK_DELAY
+            };
+            self.look_at = enabled().then(|| Instant::now() + delay);
             self.grammar_at = grammar_on().then(|| Instant::now() + GRAMMAR_PAUSE);
         }
     }
 
+    fn clicked(&mut self) {
+        self.generation += 1;
+        self.look_at = None;
+        self.grammar_at = None;
+        self.ask_at = None;
+        self.prediction = None;
+        self.hide();
+    }
+
     fn accept(&mut self) {
         self.generation += 1;
-        let Some(current) = self.current.take() else {
-            SHOWING.store(false, Ordering::Release);
+        let current = self.current.take();
+        self.hide();
+        let Some(current) = current else {
             return;
         };
-        SHOWING.store(false, Ordering::Release);
-        let _ = self.overlay.try_send(OverlayCommand::Hide);
         // The typed words are learned from the field on the next look, like any typing.
         self.look_at = None;
         self.grammar_at = None;
+        self.ask_at = None;
         match current {
             Current::Insert(insertion) => {
                 if let Err(error) = crate::keyboard::type_text(&insertion) {
@@ -407,6 +537,8 @@ impl Worker {
                     chars = insertion.chars().count(),
                     "Hello Type suggestion accepted"
                 );
+                // What didn't fit in the field, or the next words, come right after.
+                self.look_at = enabled().then(|| Instant::now() + LOOK_DELAY);
                 self.model.note_accepted();
                 self.publish_stats();
             }
@@ -447,6 +579,10 @@ impl Worker {
     /// Reads the sentence before the caret and asks the model about it, or shows the fix
     /// it already found.
     fn check_grammar(&mut self) {
+        // The rest of an unfinished sentence is on screen; it is checked once it ends.
+        if matches!(self.current, Some(Current::Insert(_))) {
+            return;
+        }
         if crate::suppression::secure_input_enabled() || !crate::polish::ready() {
             return;
         }
@@ -520,7 +656,8 @@ impl Worker {
     }
 
     fn show_fix(&mut self, sentence: Sentence, fixed: String, caret: Option<ScreenRect>) {
-        self.note_until = None;
+        self.hide();
+        self.visible = true;
         self.current = Some(Current::Fix {
             sentence,
             fixed: fixed.clone(),
@@ -538,6 +675,7 @@ impl Worker {
         self.hide();
         self.look_at = None;
         self.grammar_at = None;
+        self.ask_at = None;
         if crate::suppression::secure_input_enabled() || self.asking {
             return;
         }
@@ -555,56 +693,200 @@ impl Worker {
             );
             return;
         }
-        self.note_until = None;
-        let _ = self.overlay.try_send(OverlayCommand::Show {
-            text: "Writing…".into(),
-            caret: focused.caret,
-            kind: SuggestionKind::Note,
+        let waiting = InlineSpot::new(&focused, WRITING)
+            .and_then(|spot| Some((spot.fit(WRITING)?, spot)))
+            .filter(|(fitted, _)| fitted.shown == WRITING);
+        self.visible = true;
+        let _ = self.overlay.try_send(match waiting {
+            Some((fitted, spot)) => OverlayCommand::Inline {
+                lines: fitted.lines,
+                spot,
+            },
+            None => OverlayCommand::Show {
+                text: WRITING.into(),
+                caret: focused.caret,
+                kind: SuggestionKind::Note,
+            },
         });
+        self.request(focused.text_before_caret, true);
+    }
+
+    /// After a pause: asks the model for the rest of the sentence, without a word if there
+    /// is none.
+    fn ask_for_the_rest(&mut self) {
+        if self.current.is_some() || crate::suppression::secure_input_enabled() {
+            return;
+        }
+        if self.asking {
+            self.ask_at = Some(Instant::now() + ASK_DELAY);
+            return;
+        }
+        let Some(focused) = accessibility::focused_text(TEXT_LIMIT) else {
+            return;
+        };
+        if self.offers_the_rest(&focused) && room_for_the_rest(&focused) {
+            self.request(focused.text_before_caret, false);
+        }
+    }
+
+    fn request(&mut self, text: String, asked: bool) {
         self.asking = true;
         let generation = self.generation;
-        let text = focused.text_before_caret;
         std::thread::spawn(move || {
-            let result = typing_ai::finish(&text);
-            send(Key::Finished { generation, result });
+            let result = typing_ai::finish(&text, asked);
+            send(Key::Finished {
+                generation,
+                asked,
+                text,
+                result,
+            });
         });
     }
 
-    fn finished(&mut self, generation: u64, result: Result<Option<String>, QuickError>) {
+    /// Whether the AI finishes the sentence in this field without ⌥Tab.
+    fn offers_the_rest(&self, focused: &FocusedText) -> bool {
+        !focused.secure
+            && focused.pid != std::process::id() as i32
+            && focused.look.multiline
+            && self
+                .session
+                .as_ref()
+                .is_some_and(|session| session.element == focused.element && !session.terminal)
+            && typing_ai::worth_finishing(&focused.text_before_caret)
+    }
+
+    fn finished(
+        &mut self,
+        generation: u64,
+        asked: bool,
+        text: String,
+        result: Result<Option<String>, QuickError>,
+    ) {
         self.asking = false;
-        if generation != self.generation {
-            return;
-        }
-        let caret = accessibility::focused_text(TEXT_LIMIT).and_then(|focused| focused.caret);
+        let current = generation == self.generation;
         match result {
             Ok(Some(insertion)) => {
                 tracing::debug!(
                     words = insertion.split_whitespace().count(),
+                    asked,
                     "sentence finished"
                 );
-                self.current = Some(Current::Insert(insertion.clone()));
-                SHOWING.store(true, Ordering::Release);
-                let _ = self.overlay.try_send(OverlayCommand::Show {
-                    text: insertion.trim_start().to_string(),
-                    caret,
-                    kind: SuggestionKind::Finish,
+                // Still right when the owner typed the same letters meanwhile.
+                let prediction = Prediction::new(&text, insertion);
+                let focused = accessibility::focused_text(TEXT_LIMIT).filter(|focused| {
+                    !focused.secure && prediction.remaining(&focused.text_before_caret).is_some()
                 });
+                let Some(focused) = focused else {
+                    if current {
+                        self.hide();
+                    }
+                    return;
+                };
+                let rest = prediction
+                    .remaining(&focused.text_before_caret)
+                    .unwrap_or_default()
+                    .to_string();
+                self.prediction = Some(prediction);
+                if !self.show_inline(&rest, &focused) && asked && current {
+                    self.hide();
+                    self.visible = true;
+                    self.current = Some(Current::Insert(rest.clone()));
+                    SHOWING.store(true, Ordering::Release);
+                    let _ = self.overlay.try_send(OverlayCommand::Show {
+                        text: rest.trim_start().to_string(),
+                        caret: focused.caret,
+                        kind: SuggestionKind::Finish,
+                    });
+                }
             }
-            Ok(None) => self.note("No idea for this sentence", caret),
-            Err(QuickError::Unavailable) => {
-                self.note("Turn on AI polish in Settings to finish sentences", caret)
+            Err(QuickError::Loading) if !asked => {
+                if current {
+                    self.ask_at = Some(Instant::now() + Duration::from_secs(1));
+                }
             }
-            Err(QuickError::Loading) => self.note("The AI is still loading. Try again.", caret),
-            Err(QuickError::Failed(reason)) => {
+            Err(QuickError::Failed(reason)) if !asked => {
                 tracing::warn!(%reason, "finishing the sentence failed");
-                self.note("Couldn't finish this sentence", caret);
+            }
+            _ if !asked || !current => {}
+            result => {
+                let caret =
+                    accessibility::focused_text(TEXT_LIMIT).and_then(|focused| focused.caret);
+                match result {
+                    Err(QuickError::Unavailable) => {
+                        self.note("Turn on AI polish in Settings to finish sentences", caret)
+                    }
+                    Err(QuickError::Loading) => {
+                        self.note("The AI is still loading. Try again.", caret)
+                    }
+                    Err(QuickError::Failed(reason)) => {
+                        tracing::warn!(%reason, "finishing the sentence failed");
+                        self.note("Couldn't finish this sentence", caret);
+                    }
+                    Ok(_) => self.note("No idea for this sentence", caret),
+                }
             }
         }
     }
 
+    /// Draws `insertion` at the caret in the field, as much of it as fits. False when it
+    /// can't be drawn there.
+    fn show_inline(&mut self, insertion: &str, focused: &FocusedText) -> bool {
+        let Some(spot) = InlineSpot::new(focused, insertion) else {
+            return false;
+        };
+        let Some(fitted) = spot.fit(insertion) else {
+            return false;
+        };
+        self.note_until = None;
+        self.visible = true;
+        self.current = Some(Current::Insert(fitted.shown));
+        self.inline = Some(Inline {
+            text: focused.text_before_caret.clone(),
+            element: focused.element,
+            spot: spot.clone(),
+            until: Instant::now() + INLINE_TIME,
+        });
+        self.recheck_at = Some(Instant::now() + FIRST_RECHECK);
+        SHOWING.store(true, Ordering::Release);
+        let _ = self.overlay.try_send(OverlayCommand::Inline {
+            lines: fitted.lines,
+            spot,
+        });
+        true
+    }
+
+    /// Takes grey text away when its field changed under it, and moves it along otherwise.
+    fn recheck(&mut self) {
+        let Some(inline) = &self.inline else {
+            return;
+        };
+        let focused = accessibility::focused_text(TEXT_LIMIT)
+            .filter(|focused| focused.element == inline.element && Instant::now() < inline.until);
+        let Some(focused) = focused else {
+            self.hide();
+            return;
+        };
+        if focused.text_before_caret != inline.text {
+            self.hide();
+            self.offer(&focused);
+        } else if let Some(Current::Insert(insertion)) = &self.current
+            && InlineSpot::new(&focused, insertion).as_ref() != Some(&inline.spot)
+        {
+            let until = inline.until;
+            let insertion = insertion.clone();
+            if !self.show_inline(&insertion, &focused) {
+                self.hide();
+            } else if let Some(inline) = &mut self.inline {
+                inline.until = until;
+            }
+        } else {
+            self.recheck_at = Some(Instant::now() + RECHECK);
+        }
+    }
+
     fn note(&mut self, text: &str, caret: Option<ScreenRect>) {
-        self.current = None;
-        SHOWING.store(false, Ordering::Release);
+        self.hide();
+        self.visible = true;
         self.note_until = Some(Instant::now() + NOTE_TIME);
         let _ = self.overlay.try_send(OverlayCommand::Show {
             text: text.to_string(),
@@ -614,9 +896,12 @@ impl Worker {
     }
 
     fn hide(&mut self) {
-        let note = self.note_until.take().is_some();
-        if self.current.take().is_some() || SHOWING.load(Ordering::Acquire) || note {
-            SHOWING.store(false, Ordering::Release);
+        self.note_until = None;
+        self.current = None;
+        self.inline = None;
+        self.recheck_at = None;
+        SHOWING.store(false, Ordering::Release);
+        if std::mem::take(&mut self.visible) {
             let _ = self.overlay.try_send(OverlayCommand::Hide);
         }
     }
@@ -651,14 +936,16 @@ impl Worker {
                 element: focused.element,
                 learned_tail: tail(complete),
                 context: context_tokens(complete),
+                terminal: in_terminal(focused.pid),
             });
+            self.prediction = None;
         } else if LEARN.load(Ordering::Relaxed) && enabled() {
             self.learn_new_text(complete);
         } else if let Some(session) = &mut self.session {
             session.learned_tail = tail(complete);
             session.context = context_tokens(complete);
         }
-        self.suggest(text, focused.caret);
+        self.offer(&focused);
     }
 
     fn learn_new_text(&mut self, complete: &str) {
@@ -700,30 +987,65 @@ impl Worker {
         self.publish_stats();
     }
 
-    fn suggest(&mut self, text: &str, caret: Option<ScreenRect>) {
-        let (context, prefix) = typing_model::split_at_caret(text);
-        let Some(suggestion) = self.model.predict(&context, &prefix) else {
-            self.hide();
-            return;
-        };
-        let insertion = insertion_text(text, &suggestion);
-        if insertion.trim().is_empty() {
-            self.hide();
+    /// Shows what comes next: the rest of the sentence from the AI, or else the next words
+    /// from the owner's own writing.
+    fn offer(&mut self, focused: &FocusedText) {
+        let text = focused.text_before_caret.as_str();
+        let rest = self
+            .prediction
+            .as_ref()
+            .and_then(|prediction| prediction.remaining(text))
+            .map(str::to_string);
+        if let Some(rest) = rest {
+            if !self.show_inline(&rest, focused) {
+                self.hide();
+            }
             return;
         }
-        // Only the size is logged: the words are the owner's own typing.
+        self.prediction = None;
+        // Where it can't be drawn, the log says why (never what is typed).
         tracing::debug!(
-            words = insertion.split_whitespace().count(),
-            has_caret = caret.is_some(),
-            "Hello Type suggestion"
+            caret = ?focused.caret,
+            field = ?focused.look.frame,
+            font = ?focused.look.font,
+            color = ?focused.look.color,
+            multiline = focused.look.multiline,
+            follows = focused.look.follows.chars().count(),
+            room = room_for_the_rest(focused),
+            offers = self.offers_the_rest(focused),
+            "typing field"
         );
-        self.current = Some(Current::Insert(insertion.clone()));
-        SHOWING.store(true, Ordering::Release);
-        let _ = self.overlay.try_send(OverlayCommand::Show {
-            text: insertion,
-            caret,
-            kind: SuggestionKind::Next,
+        let ai = finish_on() && crate::polish::ready();
+        if ai && self.offers_the_rest(focused) {
+            // After a full stop the grammar of that sentence goes first.
+            let delay = if grammar_on() && typing_ai::split_for_finish(text).1.trim().is_empty() {
+                GRAMMAR_PAUSE + ASK_DELAY
+            } else {
+                ASK_DELAY
+            };
+            self.ask_at = Some(Instant::now() + delay);
+            return;
+        }
+        let (context, prefix) = typing_model::split_at_caret(text);
+        let insertion = self
+            .model
+            .predict(&context, &prefix)
+            // Next to whole sentences, a single word isn't worth a look.
+            .filter(|suggestion| !ai || suggestion.words.len() > 1)
+            .map(|suggestion| insertion_text(text, &suggestion))
+            .filter(|insertion| !insertion.trim().is_empty());
+        let shown = insertion.is_some_and(|insertion| {
+            // Only the size is logged: the words are the owner's own typing.
+            tracing::debug!(
+                words = insertion.split_whitespace().count(),
+                has_caret = focused.caret.is_some(),
+                "Hello Type suggestion"
+            );
+            self.show_inline(&insertion, focused)
         });
+        if !shown {
+            self.hide();
+        }
     }
 
     /// Dictations are the owner's words too; new ones are learned as they arrive.
@@ -796,6 +1118,23 @@ fn complete_end(text: &str) -> usize {
         .rev()
         .find(|(_, character)| !(character.is_alphanumeric() || *character == '\''))
         .map_or(0, |(index, character)| index + character.len_utf8())
+}
+
+/// Whether the rest of a sentence could be drawn at the caret: nothing follows it, or only
+/// the end of the word being typed, as macOS predicts it.
+fn room_for_the_rest(focused: &FocusedText) -> bool {
+    let follows = &focused.look.follows;
+    let predicted = focused
+        .text_before_caret
+        .ends_with(|character: char| character.is_alphanumeric())
+        && follows.chars().all(char::is_alphabetic);
+    (follows.is_empty() || predicted) && InlineSpot::new(focused, follows).is_some()
+}
+
+fn in_terminal(pid: i32) -> bool {
+    objc2_app_kit::NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
+        .and_then(|application| application.bundleIdentifier())
+        .is_some_and(|bundle| TERMINALS.contains(&bundle.to_string().as_str()))
 }
 
 fn tail(text: &str) -> String {
@@ -903,6 +1242,26 @@ mod tests {
             typed_prefix_chars: 3,
         };
         assert_eq!(insertion_text("Best reg", &completion), "ards");
+    }
+
+    #[test]
+    fn a_finished_sentence_stays_while_it_is_typed_along() {
+        let prediction = Prediction::new("I think we should", " move the call.".into());
+        assert_eq!(
+            prediction.remaining("I think we should"),
+            Some(" move the call.")
+        );
+        assert_eq!(
+            prediction.remaining("I think we should mov"),
+            Some("e the call.")
+        );
+        assert_eq!(prediction.remaining("I think we should not"), None);
+        assert_eq!(prediction.remaining("I think we shoul"), None);
+        // Everything but the full stop typed: nothing left to offer.
+        assert_eq!(
+            prediction.remaining("I think we should move the call"),
+            None
+        );
     }
 
     #[test]

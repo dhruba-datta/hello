@@ -84,15 +84,16 @@ The screenshots use sample data.
 
 ### Typing suggestions
 Hello is for typing too. Turn on **Writing → Typing suggestions → Suggest while typing** and Hello learns the words
-and phrases you type, in any app, and suggests the next ones as grey text at the cursor.
-Press **Tab** to accept, or keep typing. It starts silent: a fresh install suggests nothing
+and phrases you type, in any app, and suggests the next ones as grey text right after the cursor,
+inside the text box. Press **Tab** to accept, or keep typing. It starts silent: a fresh install suggests nothing
 until it has seen how you write, and it only offers words it has seen you use often.
 - Learns from your typing (switchable) and from your dictations; English, Bangla or mixed.
 - **Check grammar** (needs AI polish): when you stop typing, Hello checks the sentence before
   the cursor with the AI model on your Mac and shows the fix. **Tab** uses it. A sentence that
   is right, or only lacks a capital or a full stop, is left alone.
-- **Finish my sentence** (needs AI polish): press **⌥Tab** and the AI writes the rest of your
-  sentence. **Tab** uses it.
+- **Finish my sentence** (needs AI polish): stop typing for a moment and the AI writes the rest
+  of your sentence in grey, or the next one after a full stop (English). **Tab** uses it;
+  typing the same words shortens it. **⌥Tab** asks for it at once.
 - Everything stays in `typing-model.json` on your Mac. Password fields are never read, Hello
   pauses while another app holds secure input, and **Forget everything** moves the learned
   model to the Trash.
@@ -267,7 +268,7 @@ actions are in a ⋯ menu.
 | **Insights** | Your dictation stats, streaks, apps and languages |
 | **Dictionary** | Words, Learned and Snippets tabs: words Hello should know, "often heard as" corrections, phrases that paste a saved text |
 | **Modes** | Per-app replacements and text rules |
-| **Writing** | Transforms (⌥1 to ⌥9 rewrites of selected text, rewrite by voice) and Typing suggestions (next words, Check grammar, Finish my sentence with ⌥Tab) |
+| **Writing** | Transforms (⌥1 to ⌥9 rewrites of selected text, rewrite by voice) and Typing suggestions (next words, Check grammar, Finish my sentence) |
 | **Voice commands** | Commands you say (optional), and your own commands |
 | Settings → **General** | Open at login, menu bar and Dock icons, AI apps, version and updates |
 | Settings → **Dictation** | Speech model, microphone, languages, shortcuts (click the keys to change them; ⋯ to test or turn off), other sound while dictating, AI polish |

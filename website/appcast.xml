@@ -5,18 +5,18 @@
     <link>https://hello.minutecampus.com/appcast.xml</link>
     <language>en</language>
     <item>
-      <title>Hello 1.3.7</title>
-      <pubDate>Sat, 26 Dec 2026 14:11:20 +0000</pubDate>
-      <sparkle:version>27</sparkle:version>
-      <sparkle:shortVersionString>1.3.7</sparkle:shortVersionString>
+      <title>Hello 1.3.8</title>
+      <pubDate>Sat, 26 Dec 2026 14:56:26 +0000</pubDate>
+      <sparkle:version>28</sparkle:version>
+      <sparkle:shortVersionString>1.3.8</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
-      <description><![CDATA[<h2>Hello 1.3.7</h2><ul><li>Typing suggestions now appear inside the text box, as grey text right after the cursor, instead of in a separate box</li>
-<li>Finish my sentence works by itself: stop typing for a moment and the AI on your Mac writes the rest of the sentence. Tab accepts it, and typing the same words shortens it</li>
-<li>It can suggest the next sentence too, after a full stop and a space</li>
-<li>Fixed: suggestions could sit in the wrong place in some apps, and "Writing…" could stay on screen</li></ul>]]></description>
-      <enclosure url="https://github.com/dhruba-datta/hello/releases/download/v1.3.7/Hello.dmg"
-        length="40676745" type="application/octet-stream"
-        sparkle:edSignature="KYBVfrSLu2OX2Pxfs692PsBCL3wKl2FTk76nzbWRQoHz8OvEqY0W0k4kpCU6y9bO4Mye9uRAbmdx3ZkJezS4CQ==" />
+      <description><![CDATA[<h2>Hello 1.3.8</h2><ul><li>Typing suggestions start about three times faster: the words show as the AI on your Mac writes them</li>
+<li>Suggestions use your own words and style, learned on your Mac from your typing and everyday dictated sentences</li>
+<li>Half-typed words are finished properly, and suggestions start after the first word</li>
+<li>Grammar fixes show sooner after a sentence ends, and lines you accepted from the AI are left alone</li></ul>]]></description>
+      <enclosure url="https://github.com/dhruba-datta/hello/releases/download/v1.3.8/Hello.dmg"
+        length="40739023" type="application/octet-stream"
+        sparkle:edSignature="09boMwVabKmzN/GAAbmPvJaEFVWjaON4nmaz9P9oZxFslT063y4D7iABaZ5PUr0AUxxrfa+m5Y4LQR+jx3dXAA==" />
     </item>
   </channel>
 </rss>
